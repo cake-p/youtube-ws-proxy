@@ -47,7 +47,17 @@ import socket
 import ssl
 import struct
 import sys
+import threading
+import queue
 import time
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+SELECTED_HOST = None
+DASH_HOSTS = []
+KEY_QUEUE = queue.Queue()
+KEY_READER_STARTED = False
 from urllib.parse import quote, urlsplit
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -77,7 +87,8 @@ def node(host):
     if nd is None:
         nd = NODES[host] = {"path": "?", "active": 0, "conns": 0, "up": 0, "down": 0, "fails": 0,
                             "last_up": 0.0, "last_down": 0.0, "last": 0.0, "ttfb": None,
-                            "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None}
+                            "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None,
+                            "ping_ms": None, "ping_state": "--", "ping_task": None, "ping_next": 0.0}
     return nd
 
 
@@ -339,6 +350,7 @@ class Decisions:
         self.ttl = ttl
         self.force_file = force_file
         self.d = {}
+        self.manual = {}
         self.forced = set()
         self._mt = None
 
@@ -362,6 +374,8 @@ class Decisions:
 
     def get(self, host):
         self._reload()
+        if host in self.manual:
+            return self.manual[host]
         if host in self.forced:
             return "worker"
         v = self.d.get(host)
@@ -369,14 +383,23 @@ class Decisions:
             return v[0]
         return None
 
-    def set(self, host, decision):
+    def set(self, host, decision, manual=False):
         if self.d.get(host, (None, 0))[0] != decision:
             vlog("решение:", host, "->", decision)
         self.d[host] = (decision, time.time() + self.ttl)
+        if manual:
+            self.manual[host] = decision
         if len(self.d) > 4000:
             now = time.time()
             self.d = {k: v for k, v in self.d.items() if v[1] > now}
 
+    def is_manual(self, host):
+        return host in self.manual
+
+
+    def set_auto(self, host):
+        self.manual.pop(host, None)
+        self.d.pop(host, None)
 
 async def direct_connect(host, port):
     return await asyncio.open_connection(host, port)
@@ -628,7 +651,7 @@ async def handle_gv(cfg, reader, writer, host):
             vlog("worker  ->", host)
             await via_worker(cfg, reader, writer, ws, host, nd, t_start=t_start)
             return
-        if not cfg.fallback:
+        if not cfg.fallback or cfg.dec.is_manual(host):
             writer.write(socks_err(4))
             return
     # пробуем напрямую
@@ -637,6 +660,10 @@ async def handle_gv(cfg, reader, writer, host):
     except Exception as e:
         vlog("direct connect fail", host, repr(e))
         nd["fails"] += 1
+        if cfg.dec.is_manual(host):
+            log("ручной режим direct: %s недоступен напрямую" % host)
+            writer.write(socks_err(4))
+            return
         emit(cfg, "SWITCH_TO_WORKER", host, nd=nd, t_start=t_start, reason="direct_connect_failed",
              error=err_text(e))
         ws = await try_open_ws(cfg, host)
@@ -666,6 +693,13 @@ async def handle_gv(cfg, reader, writer, host):
             cfg.dec.set(host, "direct")
         vlog("direct  ->", host)
         conn_end(cfg, "direct", host, nd, cx, peer_ip)
+        return
+    if cfg.dec.is_manual(host):
+        log("ручной режим direct: %s не получил ответ, Worker не используется" % host)
+        try:
+            writer.transport.abort()
+        except Exception:
+            pass
         return
     if mode == "stall":
         note_cut(cfg, host, nd, "direct", cx, "worker")
@@ -820,6 +854,7 @@ def update_speeds(now):
 
 
 def render_dashboard(cfg, color=True, now=None):
+    global DASH_HOSTS, SELECTED_HOST
     now = time.monotonic() if now is None else now
 
     def C(code, text):
@@ -848,12 +883,15 @@ def render_dashboard(cfg, color=True, now=None):
         if nd["cut"] and now - nd["cut"][0] < 600:
             st += " | ОБРЕЗАН на %.0f КБ" % nd["cut"][1]
             col = "31;1" if nd["active"] == 0 or col in ("90", "32") else col
-        path = {"direct": "прямо", "worker": "Worker"}.get(nd["path"], "—")
+        route = cfg.dec.get(host) if cfg.dec.is_manual(host) else nd["path"]
+        path = {"direct": "прямо", "worker": "Worker"}.get(route, "—")
         if host in cfg.dec.forced:
             path += "*"
         rows.append((nd["active"], nd["speed"], nd["last"], host, nd, path, st, col))
     rows.sort(key=lambda r: (-r[0], -r[1], -r[2]))
-
+    DASH_HOSTS = [r[3] for r in rows]
+    if SELECTED_HOST not in DASH_HOSTS:
+        SELECTED_HOST = DASH_HOSTS[0] if DASH_HOSTS else None
     total_act = sum(nd["active"] for nd in NODES.values())
     lines = [C("1", "yt-ws-client | SOCKS5 %s:%d | PAC http://%s:%d/proxy.pac | Worker %s"
                % (cfg.listen_host, cfg.listen_port, cfg.listen_host, cfg.pac_port, cfg.w_host))]
@@ -864,19 +902,23 @@ def render_dashboard(cfg, color=True, now=None):
                      len(rows), total_act, STATS["direct"], STATS["worker"], STATS["switched"],
                      STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0))
     lines.append("")
-    lines.append("Узел".ljust(30) + "Путь".ljust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8)
+    lines.append("Узел".ljust(30) + "Путь".ljust(8) + "Ping".rjust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8)
                  + "↑КБ".rjust(8) + "TTFB".rjust(8) + "Сбои".rjust(6) + "  Состояние")
     if not rows:
         lines.append(C("90", "Пока нет соединений с googlevideo. Запусти видео на YouTube."))
     for act, spd, _, host, nd, path, st, col in rows:
         short = host.replace(".googlevideo.com", "")[:29]
         ttfb = ("%d мс" % nd["ttfb"]) if nd["ttfb"] is not None else "—"
-        line = (short.ljust(30) + path.ljust(8) + str(act).rjust(5) + ("%.0f" % spd).rjust(9)
+        ping = ("%d мс" % nd["ping_ms"]) if nd["ping_ms"] is not None else (nd["ping_state"] or "--")
+        manual = "!" if cfg.dec.is_manual(host) else ""
+        line = (short.ljust(30) + (path + manual).ljust(8) + ping.rjust(8) + str(act).rjust(5) + ("%.0f" % spd).rjust(9)
                 + ("%.1f" % (nd["down"] / 1048576.0)).rjust(8) + ("%.0f" % (nd["up"] / 1024.0)).rjust(8)
                 + ttfb.rjust(8) + str(nd["fails"]).rjust(6) + "  ")
+        if host == SELECTED_HOST:
+            line = C("7", line)
         lines.append(line + C(col, st))
     lines.append("")
-    lines.append(C("90", "прямо = через zapret без Worker | Worker = через Cloudflare | * = принудительно (gv-bad.txt) | Ctrl+C — выход"))
+    lines.append(C("90", "↑/↓ выбрать | D — direct | W — Worker | A — автомат | P — обновить прямой TCP ping | -- = ещё не измерялся | Ctrl+C — выход"))
     if EVENTS:
         lines.append("")
         lines.append("Последние события:")
@@ -884,12 +926,112 @@ def render_dashboard(cfg, color=True, now=None):
     return lines
 
 
+async def direct_ping(host, timeout=6):
+    "Время прямого TCP-подключения к узлу:443, в миллисекундах."
+    started = time.monotonic()
+    writer = None
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, 443), timeout)
+        return int((time.monotonic() - started) * 1000), None
+    except Exception as e:
+        return None, type(e).__name__
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+async def ping_node(host, nd):
+    nd["ping_state"] = "…"
+    nd["ping_ms"] = None
+    nd["ping_next"] = time.monotonic() + 30
+    try:
+        ms, error = await direct_ping(host)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        ms, error = None, type(e).__name__
+    nd["ping_ms"] = ms
+    nd["ping_state"] = "ошибка" if error else "--"
+    if error:
+        vlog("прямой ping", host, error)
+
+
+def start_key_reader():
+    global KEY_READER_STARTED
+    if KEY_READER_STARTED or msvcrt is None:
+        return
+    KEY_READER_STARTED = True
+    def read_keys():
+        while True:
+            key = msvcrt.getch()
+            if key in (b"\x00", b"\xe0"):
+                ext = msvcrt.getch()
+                KEY_QUEUE.put({b"H": "up", b"P": "down"}.get(ext))
+            elif key:
+                try:
+                    KEY_QUEUE.put(key.decode("ascii").lower())
+                except UnicodeDecodeError:
+                    pass
+    threading.Thread(target=read_keys, daemon=True).start()
+
+async def handle_dashboard_key(cfg, key):
+    global SELECTED_HOST
+    if not key or not DASH_HOSTS:
+        return
+    if key in ("up", "down"):
+        try:
+            i = DASH_HOSTS.index(SELECTED_HOST)
+        except ValueError:
+            i = 0
+        SELECTED_HOST = DASH_HOSTS[(i + (-1 if key == "up" else 1)) % len(DASH_HOSTS)]
+        return
+    host = SELECTED_HOST
+    if key in ("d", "w"):
+        decision = "direct" if key == "d" else "worker"
+        cfg.dec.set(host, decision, manual=True)
+        nd = node(host)
+        nd["path"] = decision
+        log("ручной режим:", host, "->", "direct" if decision == "direct" else "Worker")
+        ELOG.simple("MANUAL_ROUTE", host=host, path=decision)
+    elif key == "a":
+        cfg.dec.set_auto(host)
+        node(host)["path"] = "?"
+        log("автоматический режим:", host)
+        ELOG.simple("AUTO_ROUTE", host=host)
+    elif key == "p":
+        nd = node(host)
+        nd["ping_next"] = time.monotonic() + 30
+        task = nd.get("ping_task")
+        if task is None or task.done():
+            nd["ping_task"] = asyncio.ensure_future(ping_node(host, nd))
+
 async def dashboard(cfg, color):
     sys.stdout.write("\x1b[2J")
+    start_key_reader()
+    last_render = 0.0
     while True:
         try:
-            await asyncio.sleep(cfg.dash_interval)
-            update_speeds(time.monotonic())
+            await asyncio.sleep(0.05)
+            got_key = False
+            while True:
+                try:
+                    key = KEY_QUEUE.get_nowait()
+                except queue.Empty:
+                    break
+                await handle_dashboard_key(cfg, key)
+                got_key = True
+            now = time.monotonic()
+            for host in DASH_HOSTS:
+                nd = node(host)
+                task = nd.get("ping_task")
+                if now >= nd.get("ping_next", 0.0) and (task is None or task.done()):
+                    nd["ping_task"] = asyncio.ensure_future(ping_node(host, nd))
+            if not got_key and now - last_render < cfg.dash_interval:
+                continue
+            last_render = now
+            update_speeds(now)
             lines = render_dashboard(cfg, color)
             sys.stdout.write("\x1b[H" + "".join(l + "\x1b[K\n" for l in lines) + "\x1b[J")
             sys.stdout.flush()
