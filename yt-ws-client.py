@@ -22,6 +22,10 @@ yt-ws-client.py — локальный клиент: узлы *.googlevideo.com,
   - или SOCKS5 127.0.0.1:1080 (Chrome: --proxy-server="socks5://127.0.0.1:1080")
   В браузере лучше отключить QUIC (иначе часть трафика пойдёт мимо прокси).
 
+Лог переключений: yt-ws-client.log рядом со скриптом (--log-file, --no-log, --log-json, --log-conns).
+Каждое переключение узла на Worker (и обратно) пишется строкой: время, хост, IP, причина, сколько байт получено,
+через сколько мс, статистика узла и состояние Worker'а. Файл ротируется (2 МБ x 5).
+
 Принудительно через Worker: файл gv-bad.txt рядом со скриптом (или --force-file). В нём хосты/URL/строки
 hosts-формата, например экспорт «hosts» из GV Watch. Файл перечитывается сам при изменении.
 
@@ -31,12 +35,14 @@ hosts-формата, например экспорт «hosts» из GV Watch. �
 import argparse
 import asyncio
 import base64
-from collections import deque
+import collections
+import datetime
 import hashlib
 import json
+import logging
+import logging.handlers
 import os
 import re
-import shutil
 import socket
 import ssl
 import struct
@@ -51,105 +57,28 @@ VERSION = "1.0"
 DOMAINS = ["googlevideo.com"]
 HOST_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googlevideo\.com", re.I)
 
-STATS = {"direct": 0, "switched": 0, "worker": 0, "failed": 0, "up": 0, "down": 0, "active": 0}
-ACTIVE_NODES = {}
-NEXT_ACTIVE_ID = 0
-DASHBOARD = None
+STATS = {"direct": 0, "switched": 0, "worker": 0, "failed": 0, "stalls": 0, "up": 0, "down": 0, "active": 0}
 VERBOSE = False
+DASH = False                                   # включена ли живая таблица (логи тогда идут в EVENTS)
+EVENTS = collections.deque(maxlen=10)          # последние события для таблицы
+NODES = {}                                     # узел googlevideo -> статистика
 
 
 def log(*a):
-    message = "%s %s" % (time.strftime("%H:%M:%S"), " ".join(str(x) for x in a))
-    if DASHBOARD is None:
-        print(message, flush=True)
+    msg = " ".join(str(x) for x in a)
+    if DASH:
+        EVENTS.append(time.strftime("%H:%M:%S") + " " + msg)
     else:
-        DASHBOARD.add_message(message)
+        print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def track_active_node(host, route):
-    global NEXT_ACTIVE_ID
-    NEXT_ACTIVE_ID += 1
-    ACTIVE_NODES[NEXT_ACTIVE_ID] = (host, route)
-    return NEXT_ACTIVE_ID
-
-
-def untrack_active_node(connection_id):
-    ACTIVE_NODES.pop(connection_id, None)
-
-
-def enable_virtual_terminal():
-    if os.name != "nt":
-        return True
-    try:
-        import ctypes
-        handle = ctypes.windll.kernel32.GetStdHandle(-11)
-        mode = ctypes.c_uint()
-        if not ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-            return False
-        return bool(ctypes.windll.kernel32.SetConsoleMode(handle, mode.value | 0x0004))
-    except (AttributeError, OSError):
-        return False
-
-
-class Dashboard:
-    def __init__(self):
-        self.messages = deque(maxlen=5)
-
-    def add_message(self, message):
-        self.messages.append(message)
-
-    def render(self):
-        terminal_width = shutil.get_terminal_size((100, 24)).columns
-        width = max(64, min(terminal_width, 110))
-        content_width = width - 4
-        border = "+" + "-" * (width - 2) + "+"
-
-        def row(text=""):
-            return "| " + text[:content_width].ljust(content_width) + " |"
-
-        node_width = max(20, content_width - 5 - 19 - 2)
-        lines = [
-            border,
-            row("YT WS CLIENT  |  АКТИВНЫЕ УЗЛЫ"),
-            border,
-            row("%-5s %-*s %-19s" % ("ID", node_width, "УЗЕЛ", "МАРШРУТ")),
-            row("-" * content_width),
-        ]
-        nodes = list(ACTIVE_NODES.items())
-        terminal_height = shutil.get_terminal_size((100, 24)).lines
-        visible_nodes = max(1, terminal_height - 13)
-        for connection_id, (host, route) in nodes[:visible_nodes]:
-            lines.append(row("%-5d %-*s %-19s" % (connection_id, node_width, host, route)))
-        if not nodes:
-            lines.append(row("Нет активных соединений"))
-        elif len(nodes) > visible_nodes:
-            lines.append(row("... и ещё %d" % (len(nodes) - visible_nodes)))
-
-        lines.extend([
-            border,
-            row("Активно: %d  |  Напрямую: %d  |  Через Worker: %d  |  Переключений: %d" %
-                (STATS["active"], STATS["direct"], STATS["worker"], STATS["switched"])),
-            row("Трафик: отправлено %s байт  |  получено %s байт" %
-                (format(STATS["up"], ","), format(STATS["down"], ","))),
-            border,
-            row("События:"),
-        ])
-        for message in self.messages:
-            lines.append(row(message))
-        lines.append(border)
-        sys.stdout.write("\x1b[H\x1b[2J" + "\n".join(lines) + "\n")
-        sys.stdout.flush()
-
-    async def run(self):
-        sys.stdout.write("\x1b[?1049h\x1b[?25l")
-        sys.stdout.flush()
-        try:
-            while True:
-                self.render()
-                await asyncio.sleep(0.5)
-        finally:
-            sys.stdout.write("\x1b[?25h\x1b[?1049l")
-            sys.stdout.flush()
+def node(host):
+    nd = NODES.get(host)
+    if nd is None:
+        nd = NODES[host] = {"path": "?", "active": 0, "conns": 0, "up": 0, "down": 0, "fails": 0,
+                            "last_up": 0.0, "last_down": 0.0, "last": 0.0, "ttfb": None,
+                            "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None}
+    return nd
 
 
 def vlog(*a):
@@ -267,6 +196,142 @@ class Cfg:
     pass
 
 
+def err_text(e):
+    m = str(e)
+    return "%s: %s" % (type(e).__name__, m) if m else type(e).__name__
+
+
+class EventLog:
+    """Файловый журнал событий: переключения узлов на Worker и обратно, сбои Worker'а, запуск/остановка."""
+
+    def __init__(self, path=None, as_json=False, max_mb=2.0, backups=5):
+        self.path = path
+        self.as_json = as_json
+        self.logger = None
+        if path:
+            try:
+                lg = logging.getLogger("yt-ws-client.events.%d" % id(self))
+                lg.setLevel(logging.INFO)
+                lg.propagate = False
+                h = logging.handlers.RotatingFileHandler(path, maxBytes=int(max_mb * 1024 * 1024),
+                                                         backupCount=backups, encoding="utf-8")
+                h.setFormatter(logging.Formatter("%(message)s"))
+                lg.addHandler(h)
+                self.logger = lg
+            except OSError as e:
+                print("Не удалось открыть лог-файл %s: %s" % (path, e))
+
+    @staticmethod
+    def now():
+        return datetime.datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+    def event(self, kind, ts, fields):
+        if not self.logger:
+            return
+        try:
+            if self.as_json:
+                rec = {"ts": ts, "event": kind}
+                rec.update(fields)
+                line = json.dumps(rec, ensure_ascii=False)
+            else:
+                parts = [ts, kind]
+                for k, v in fields.items():
+                    if v is None:
+                        continue
+                    if isinstance(v, bool):
+                        v = "true" if v else "false"
+                    elif isinstance(v, (list, tuple)):
+                        v = ",".join(str(x) for x in v)
+                    v = str(v)
+                    if not v or " " in v or "=" in v or '"' in v:
+                        v = json.dumps(v, ensure_ascii=False)
+                    parts.append("%s=%s" % (k, v))
+                line = " ".join(parts)
+            self.logger.info(line)
+        except Exception:
+            pass   # журнал никогда не должен ломать проксирование
+
+    def simple(self, kind, **fields):
+        self.event(kind, self.now(), fields)
+
+
+ELOG = EventLog(None)
+_BG = set()
+
+
+def _bg(coro):
+    t = asyncio.ensure_future(coro)
+    _BG.add(t)
+    t.add_done_callback(_BG.discard)
+
+
+async def resolve_ips(host):
+    """IP-адреса узла по DNS (для журнала, когда напрямую подключиться не удалось)."""
+    try:
+        infos = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM), 3)
+    except Exception:
+        return []
+    out = []
+    for i in infos:
+        a = i[4][0]
+        if a not in out:
+            out.append(a)
+    return out[:8]
+
+
+def emit(cfg, kind, host, ip=None, nd=None, cx=None, t_start=None, brief=False, **extra):
+    """Записывает событие узла в журнал. ip — адрес, с которым соединялись напрямую; если не известен, берётся из DNS."""
+    if not ELOG.logger:
+        return
+    ts = ELOG.now()
+    now = time.monotonic()
+    f = {}
+    if t_start is not None:
+        f["elapsed_ms"] = int((now - t_start) * 1000)
+    f.update(extra)
+    if cx is not None:
+        f["bytes_up"] = cx.get("up", 0)
+        f["bytes_down"] = cx.get("down", 0)
+        if cx.get("req_t") is not None:
+            f["since_request_ms"] = int((now - cx["req_t"]) * 1000)
+    if nd is not None:
+        f["node_conns"] = nd["conns"]
+        f["node_fails"] = nd["fails"]
+        f["node_max_kb_direct"] = int(nd["maxd"].get("direct", 0) / 1024)
+        f["node_max_kb_worker"] = int(nd["maxd"].get("worker", 0) / 1024)
+    if not brief:
+        f["forced"] = host in cfg.dec.forced
+        f["direct_timeout_s"] = cfg.direct_timeout
+        f["ttl_s"] = cfg.ttl
+        f["switches_total"] = STATS["switched"]
+        f["worker"] = cfg.worker_state[:80]
+
+    def write(ips, source):
+        head = {"host": host}
+        if ips:
+            head["ip"] = ips
+            head["ip_source"] = source
+        head.update(f)
+        ELOG.event(kind, ts, head)
+
+    if ip:
+        write(ip, "direct_peer")
+    else:
+        async def go():
+            write(await resolve_ips(host), "dns")
+        _bg(go())
+
+
+def conn_end(cfg, path, host, nd, cx, ip=None):
+    """Итог одного соединения (только с --log-conns)."""
+    if not (ELOG.logger and cfg.log_conns):
+        return
+    extra = {"path": path}
+    if cx.get("t_up") is not None and cx.get("t_first") is not None:
+        extra["ttfb_ms"] = int((cx["t_first"] - cx["t_up"]) * 1000)
+    emit(cfg, "CONN", host, ip=ip, cx=cx, t_start=cx.get("t0"), brief=True, **extra)
+
+
 class Decisions:
     """Запоминает, каким путём ходить к узлу: 'direct' или 'worker' (на ttl секунд)."""
 
@@ -291,6 +356,7 @@ class Decisions:
                 with open(self.force_file, encoding="utf-8-sig", errors="ignore") as f:
                     self.forced = {m.group(0).lower() for m in HOST_RE.finditer(f.read())}
                 log("gv-bad: принудительно через Worker узлов: %d" % len(self.forced))
+                ELOG.simple("FORCED_FILE_LOADED", file=self.force_file, count=len(self.forced))
             except OSError:
                 self.forced = set()
 
@@ -326,7 +392,9 @@ async def try_open_ws(cfg, host):
         return await open_ws(cfg, host)
     except Exception as e:
         STATS["failed"] += 1
+        node(host)["fails"] += 1
         log("Worker недоступен для %s: %s" % (host, e))
+        emit(cfg, "WORKER_FAILED", host, nd=node(host), error=err_text(e))
         return None
 
 
@@ -335,21 +403,66 @@ def matches(cfg, host):
     return any(h == d or h.endswith("." + d) for d in cfg.domains)
 
 
-async def pump_tcp_to_ws(reader, ws):
+REQ_MIN = 300                 # клиентская запись не меньше этого размера считается запросом (а не ACK/WINDOW_UPDATE)
+
+
+def client_chunk(cx, n, now):
+    """Клиент что-то отправил. Большой кусок после первых байтов сервера = запрос."""
+    if cx.get("t_up") is None:
+        cx["t_up"] = now
+    cx["up"] = cx.get("up", 0) + n
+    if cx.get("got") and n >= REQ_MIN:
+        cx["req_t"] = now
+
+
+def server_chunk(nd, cx, path, n, now):
+    """Сервер что-то прислал."""
+    if not cx.get("got"):
+        cx["got"] = True
+        cx["t_first"] = now
+        if cx.get("t_up") is not None:
+            nd["ttfb"] = (now - cx["t_up"]) * 1000
+    cx["down"] = cx.get("down", 0) + n
+    cx["last_down_t"] = now
+    if cx["down"] > nd["maxd"].get(path, 0):
+        nd["maxd"][path] = cx["down"]
+
+
+def note_cut(cfg, host, nd, path, cx, other):
+    kb = cx.get("down", 0) / 1024.0
+    nd["fails"] += 1
+    nd["cut"] = (time.monotonic(), kb)
+    STATS["stalls"] += 1
+    nxt = "через Worker" if other == "worker" else "напрямую"
+    if host in cfg.dec.forced:
+        nxt = "остаётся через Worker (узел в gv-bad.txt)"
+    log("узел %s %s: после запроса нет данных (получено %.0f КБ). Дальше: %s"
+        % (host, "напрямую" if path == "direct" else "через Worker", kb, nxt))
+
+
+async def pump_tcp_to_ws(reader, ws, nd, cx):
     while True:
         data = await reader.read(65536)
         if not data:
             return
+        now = time.monotonic()
         STATS["up"] += len(data)
+        nd["up"] += len(data)
+        nd["last_up"] = nd["last"] = now
+        client_chunk(cx, len(data), now)
         await ws.send(data)
 
 
-async def pump_ws_to_tcp(ws, writer):
+async def pump_ws_to_tcp(ws, writer, nd, cx):
     while True:
         data = await ws.recv()
         if data is None:
             return
+        now = time.monotonic()
         STATS["down"] += len(data)
+        nd["down"] += len(data)
+        nd["last_down"] = nd["last"] = now
+        server_chunk(nd, cx, "worker", len(data), now)
         writer.write(data)
         await writer.drain()
 
@@ -364,14 +477,20 @@ async def pump_tcp_to_tcp(reader, writer, key):
         await writer.drain()
 
 
-async def run_pair(t1, t2):
-    tasks = [asyncio.ensure_future(t1), asyncio.ensure_future(t2)]
+async def run_pair(*coros):
+    """Запускает корутины, ждёт первую завершившуюся, остальные отменяет. Возвращает результаты завершившихся."""
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    results = []
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            if not t.cancelled() and t.exception() is None:
+                results.append(t.result())
     finally:
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+    return results
 
 
 SOCKS_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
@@ -381,35 +500,48 @@ def socks_err(code):
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
 
 
-async def via_worker(cfg, reader, writer, ws, host, first=b""):
+async def via_worker(cfg, reader, writer, ws, host, nd, first=b"", t_start=None):
     """Гоним трафик клиента через уже открытый туннель; first — то, что клиент успел отправить раньше."""
+    cx = {"t0": time.monotonic()}
+    nd["cx"].append(cx)
     try:
         if first:
+            cx["t_up"] = time.monotonic()
+            cx["up"] = len(first)
             await ws.send(first)
         STATS["worker"] += 1
         STATS["active"] += 1
-        connection_id = track_active_node(host, "Через Worker")
+        nd["active"] += 1
+        nd["path"] = "worker"
         try:
-            await run_pair(pump_tcp_to_ws(reader, ws), pump_ws_to_tcp(ws, writer))
+            res = await run_pair(pump_tcp_to_ws(reader, ws, nd, cx), pump_ws_to_tcp(ws, writer, nd, cx))
         finally:
-            untrack_active_node(connection_id)
             STATS["active"] -= 1
+            nd["active"] -= 1
     finally:
+        if cx in nd["cx"]:
+            nd["cx"].remove(cx)
         await ws.close()
+    conn_end(cfg, "worker", host, nd, cx)
 
-
-async def race_direct(cfg, reader, writer, rr, rw):
-    """Прямое соединение. Возвращает (нужно_переключиться, что_успел_отправить_клиент)."""
+async def race_direct(cfg, reader, writer, rr, rw, nd):
+    """Прямое соединение. Возвращает (режим, что_успел_отправить_клиент, cx); режим: ok | switch | stall."""
     buffered = bytearray()
     first_down = asyncio.Event()
     up_started = asyncio.Event()
+    cx = {"t0": time.monotonic()}
+    nd["cx"].append(cx)
 
     async def up():
         while True:
             data = await reader.read(65536)
             if not data:
                 return "client_eof"
+            now = time.monotonic()
             STATS["up"] += len(data)
+            nd["up"] += len(data)
+            nd["last_up"] = nd["last"] = now
+            client_chunk(cx, len(data), now)
             if not first_down.is_set() and len(buffered) < 65536:
                 buffered.extend(data)
             up_started.set()
@@ -421,7 +553,13 @@ async def race_direct(cfg, reader, writer, rr, rw):
             data = await rr.read(65536)
             if not data:
                 return "remote_eof"
+            now = time.monotonic()
             STATS["down"] += len(data)
+            nd["down"] += len(data)
+            nd["last_down"] = nd["last"] = now
+            if not first_down.is_set():
+                nd["path"] = "direct"
+            server_chunk(nd, cx, "direct", len(data), now)
             first_down.set()
             writer.write(data)
             await writer.drain()
@@ -440,32 +578,33 @@ async def race_direct(cfg, reader, writer, rr, rw):
     down_t = asyncio.ensure_future(down())
     wd_t = asyncio.ensure_future(watchdog())
     pending = {up_t, down_t, wd_t}
-    switch = False
+    mode = "ok"
     try:
-        while pending and not switch:
+        while pending and mode == "ok":
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
             for t in done:
                 err = t.exception()
                 res = None if err else t.result()
                 if t is wd_t:
                     if res == "timeout":
-                        switch = True
+                        cx["reason"] = "no_response"
+                        mode = "switch"
                 elif t is up_t and res == "client_eof" and err is None:
                     # браузер сам закрыл соединение: переключаться незачем
-                    if not first_down.is_set():
-                        return False, b""
-                    pending = set(pending) - {down_t}
-                    # дождёмся хвоста ответа недолго
-                    await asyncio.wait([down_t], timeout=2)
-                    return False, b""
+                    if first_down.is_set():
+                        await asyncio.wait([down_t], timeout=2)
+                    return "ok", b"", cx
                 else:
                     # ошибка записи/чтения у удалённой стороны или EOF от сервера
                     if not first_down.is_set() and buffered:
-                        switch = True
+                        cx["reason"] = ("reset:" + type(err).__name__) if err else "remote_closed_before_response"
+                        mode = "switch"
                     else:
-                        return False, b""
-        return switch, bytes(buffered)
+                        return "ok", b"", cx
+        return mode, bytes(buffered), cx
     finally:
+        if cx in nd["cx"]:
+            nd["cx"].remove(cx)
         for t in (up_t, down_t, wd_t):
             t.cancel()
         await asyncio.gather(up_t, down_t, wd_t, return_exceptions=True)
@@ -476,6 +615,10 @@ async def race_direct(cfg, reader, writer, rr, rw):
 
 
 async def handle_gv(cfg, reader, writer, host):
+    nd = node(host)
+    nd["conns"] += 1
+    nd["last"] = time.monotonic()
+    t_start = time.monotonic()
     dec = cfg.dec.get(host)
     if dec == "worker":
         ws = await try_open_ws(cfg, host)
@@ -483,7 +626,7 @@ async def handle_gv(cfg, reader, writer, host):
             writer.write(SOCKS_OK)
             await writer.drain()
             vlog("worker  ->", host)
-            await via_worker(cfg, reader, writer, ws, host)
+            await via_worker(cfg, reader, writer, ws, host, nd, t_start=t_start)
             return
         if not cfg.fallback:
             writer.write(socks_err(4))
@@ -493,6 +636,9 @@ async def handle_gv(cfg, reader, writer, host):
         rr, rw = await asyncio.wait_for(direct_connect(host, 443), cfg.direct_timeout + 2)
     except Exception as e:
         vlog("direct connect fail", host, repr(e))
+        nd["fails"] += 1
+        emit(cfg, "SWITCH_TO_WORKER", host, nd=nd, t_start=t_start, reason="direct_connect_failed",
+             error=err_text(e))
         ws = await try_open_ws(cfg, host)
         if ws is None:
             writer.write(socks_err(4))
@@ -501,30 +647,46 @@ async def handle_gv(cfg, reader, writer, host):
         STATS["switched"] += 1
         writer.write(SOCKS_OK)
         await writer.drain()
-        await via_worker(cfg, reader, writer, ws, host)
+        await via_worker(cfg, reader, writer, ws, host, nd, t_start=t_start)
         return
+    peer = rw.get_extra_info("peername")
+    peer_ip = peer[0] if peer else None
     writer.write(SOCKS_OK)
     await writer.drain()
     STATS["active"] += 1
-    connection_id = track_active_node(host, "Напрямую")
+    nd["active"] += 1
     try:
-        switch, first = await race_direct(cfg, reader, writer, rr, rw)
+        mode, first, cx = await race_direct(cfg, reader, writer, rr, rw, nd)
     finally:
-        untrack_active_node(connection_id)
         STATS["active"] -= 1
-    if not switch:
+        nd["active"] -= 1
+    if mode == "ok":
         STATS["direct"] += 1
         if dec != "direct":
             cfg.dec.set(host, "direct")
         vlog("direct  ->", host)
+        conn_end(cfg, "direct", host, nd, cx, peer_ip)
+        return
+    if mode == "stall":
+        note_cut(cfg, host, nd, "direct", cx, "worker")
+        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=t_start, reason="data_stall")
+        cfg.dec.set(host, "worker")
+        STATS["switched"] += 1
+        try:
+            writer.transport.abort()   # браузер повторит запрос на новом соединении, уже через Worker
+        except Exception:
+            pass
         return
     log("узел %s не открывается напрямую, переключаю на Worker" % host)
+    nd["fails"] += 1
+    emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=t_start,
+         reason=cx.get("reason", "no_response"), buffered_bytes=len(first))
     ws = await try_open_ws(cfg, host)
     if ws is None:
         return
     cfg.dec.set(host, "worker")
     STATS["switched"] += 1
-    await via_worker(cfg, reader, writer, ws, host, first)
+    await via_worker(cfg, reader, writer, ws, host, nd, first, t_start=t_start)
 
 
 async def handle_socks(cfg, reader, writer):
@@ -605,6 +767,136 @@ async def handle_pac(pac, reader, writer):
             writer.close()
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------- состояние Worker'а
+async def worker_health(cfg):
+    """Раз в минуту спрашивает /diag у Worker'а и показывает результат в шапке таблицы."""
+    last = None
+    while True:
+        try:
+            status, body = await http_get(cfg, "/diag?__k=" + quote(cfg.token, safe=""))
+            m = re.search(r"\{.*\}", body, re.S)
+            info = {}
+            if m:
+                try:
+                    info = json.loads(m.group(0))
+                except Exception:
+                    pass
+            if " 200" in status:
+                state = "OK, дата-центр %s, исходящий IP %s" % (info.get("colo", "?"), info.get("egress_ip", "?"))
+            elif " 403" in status:
+                state = "ОШИБКА 403: неверный TOKEN"
+            elif " 500" in status:
+                state = "ОШИБКА 500: в Worker'е не задан секрет TOKEN"
+            else:
+                state = "ОШИБКА: " + status
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            state = "НЕДОСТУПЕН (%s): добавь workers.dev в список zapret" % type(e).__name__
+        cfg.worker_state = state
+        if state != last:
+            log("Worker:", state)
+            # ELOG.simple("WORKER_STATE", state=state)
+            last = state
+        await asyncio.sleep(60)
+
+
+# ---------------------------------------------------------------- таблица узлов в консоли
+_speed_t = [None]
+
+
+def update_speeds(now):
+    """Считает текущую скорость загрузки (КБ/с) по каждому узлу за период с прошлого вызова."""
+    prev = _speed_t[0]
+    _speed_t[0] = now
+    if prev is None:
+        return
+    dt = max(0.2, now - prev)
+    for nd in NODES.values():
+        nd["speed"] = (nd["down"] - nd["prev_down"]) / 1024.0 / dt
+        nd["prev_down"] = nd["down"]
+
+
+def render_dashboard(cfg, color=True, now=None):
+    now = time.monotonic() if now is None else now
+
+    def C(code, text):
+        return ("\x1b[%sm%s\x1b[0m" % (code, text)) if color else text
+
+    rows = []
+    for host, nd in NODES.items():
+        idle = (now - nd["last"]) if nd["last"] else 1e9
+        if nd["active"] == 0 and idle > cfg.dash_keep:
+            continue
+        awaiting = [now - c["t_up"] for c in nd["cx"] if c.get("t_up") is not None and not c.get("got")]
+        wait_s = max(awaiting) if awaiting else 0
+        quiet = (now - nd["last_down"]) if nd["last_down"] else None
+        if nd["active"] == 0:
+            st, col = "нет соединений (%d с назад)" % idle, "90"
+        elif wait_s > 6:
+            st, col = "ЗАВИС: нет ответа %d с" % wait_s, "31;1"
+        elif wait_s > 2.5:
+            st, col = "ждёт ответа %d с" % wait_s, "33"
+        elif nd["speed"] >= 1.0:
+            st, col = "работает", "32"
+        elif quiet is not None and quiet > 6:
+            st, col = "нет данных %d с" % quiet, "33"
+        else:
+            st, col = "простой", "90"
+        if nd["cut"] and now - nd["cut"][0] < 600:
+            st += " | ОБРЕЗАН на %.0f КБ" % nd["cut"][1]
+            col = "31;1" if nd["active"] == 0 or col in ("90", "32") else col
+        path = {"direct": "прямо", "worker": "Worker"}.get(nd["path"], "—")
+        if host in cfg.dec.forced:
+            path += "*"
+        rows.append((nd["active"], nd["speed"], nd["last"], host, nd, path, st, col))
+    rows.sort(key=lambda r: (-r[0], -r[1], -r[2]))
+
+    total_act = sum(nd["active"] for nd in NODES.values())
+    lines = [C("1", "yt-ws-client | SOCKS5 %s:%d | PAC http://%s:%d/proxy.pac | Worker %s"
+               % (cfg.listen_host, cfg.listen_port, cfg.listen_host, cfg.pac_port, cfg.w_host))]
+    ok_state = cfg.worker_state.startswith("OK")
+    lines.append("Worker: " + C("32" if ok_state else "31;1", cfg.worker_state))
+    lines.append("узлов в таблице: %d | соединений: %d | прямо: %d | через Worker: %d | переключений: %d | "
+                 "обрезаний: %d | сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" % (
+                     len(rows), total_act, STATS["direct"], STATS["worker"], STATS["switched"],
+                     STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0))
+    lines.append("")
+    lines.append("Узел".ljust(30) + "Путь".ljust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8)
+                 + "↑КБ".rjust(8) + "TTFB".rjust(8) + "Сбои".rjust(6) + "  Состояние")
+    if not rows:
+        lines.append(C("90", "Пока нет соединений с googlevideo. Запусти видео на YouTube."))
+    for act, spd, _, host, nd, path, st, col in rows:
+        short = host.replace(".googlevideo.com", "")[:29]
+        ttfb = ("%d мс" % nd["ttfb"]) if nd["ttfb"] is not None else "—"
+        line = (short.ljust(30) + path.ljust(8) + str(act).rjust(5) + ("%.0f" % spd).rjust(9)
+                + ("%.1f" % (nd["down"] / 1048576.0)).rjust(8) + ("%.0f" % (nd["up"] / 1024.0)).rjust(8)
+                + ttfb.rjust(8) + str(nd["fails"]).rjust(6) + "  ")
+        lines.append(line + C(col, st))
+    lines.append("")
+    lines.append(C("90", "прямо = через zapret без Worker | Worker = через Cloudflare | * = принудительно (gv-bad.txt) | Ctrl+C — выход"))
+    if EVENTS:
+        lines.append("")
+        lines.append("Последние события:")
+        lines.extend("  " + e for e in EVENTS)
+    return lines
+
+
+async def dashboard(cfg, color):
+    sys.stdout.write("\x1b[2J")
+    while True:
+        try:
+            await asyncio.sleep(cfg.dash_interval)
+            update_speeds(time.monotonic())
+            lines = render_dashboard(cfg, color)
+            sys.stdout.write("\x1b[H" + "".join(l + "\x1b[K\n" for l in lines) + "\x1b[J")
+            sys.stdout.flush()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            EVENTS.append("ошибка таблицы: %r" % (e,))
 
 
 # ---------------------------------------------------------------- проверка (--check)
@@ -688,7 +980,7 @@ async def run_check(cfg, hosts):
             log("       ", m.group(0))
         if " 200" not in status:
             ok = False
-            log("  -> неверный TOKEN в клиенте/Worker'е или Worker не задеплоен")
+            log("  -> неверный TOKEN в клиенте/Worker'е, в Worker'е не задан секрет TOKEN или Worker не задеплоен")
     except Exception as e:
         ok = False
         log("/diag: ошибка:", repr(e))
@@ -719,7 +1011,7 @@ def parse_args(argv):
     ap = argparse.ArgumentParser(description="SOCKS5-клиент: недоступные узлы googlevideo через Cloudflare Worker")
     ap.add_argument("--config", default=os.path.join(here, "yt-ws-client.json"))
     ap.add_argument("--worker", help="https://NAME.SUBDOMAIN.workers.dev")
-    ap.add_argument("--token", help="TOKEN из кода Worker'а")
+    ap.add_argument("--token", help="TOKEN (секрет Worker'а)")
     ap.add_argument("--listen", default="127.0.0.1:1080", help="адрес SOCKS5 (по умолчанию 127.0.0.1:1080)")
     ap.add_argument("--pac-port", type=int, default=8089, help="порт PAC-сервера, 0 — выключить")
     ap.add_argument("--direct-timeout", type=float, default=3.0,
@@ -733,6 +1025,18 @@ def parse_args(argv):
     ap.add_argument("--probe-cafile", help=argparse.SUPPRESS)
     ap.add_argument("--check", action="store_true", help="проверить Worker и цепочку, затем выйти")
     ap.add_argument("--host", action="append", help="узел для --check (можно несколько раз)")
+    ap.add_argument("--log-file", default=os.path.join(here, "yt-ws-client.log"),
+                    help="файл журнала переключений узлов (yt-ws-client.log рядом со скриптом)")
+    ap.add_argument("--no-log", action="store_true", help="не писать файл журнала")
+    ap.add_argument("--log-json", action="store_true", help="журнал в формате JSON Lines вместо key=value")
+    ap.add_argument("--log-conns", action="store_true", help="писать в журнал и итог каждого соединения (CONN)")
+    ap.add_argument("--log-max-mb", type=float, default=2.0, help="размер файла журнала до ротации, МБ (2)")
+    ap.add_argument("--no-dashboard", action="store_true", help="не рисовать живую таблицу узлов")
+    ap.add_argument("--no-color", action="store_true", help="таблица без цветов")
+    ap.add_argument("--dash-interval", type=float, default=2.0, help="период обновления таблицы, с (2)")
+    ap.add_argument("--keep", type=int, default=180, help="сколько секунд показывать узел без соединений (180)")
+    ap.add_argument("--status", type=int, default=0,
+                    help="без таблицы: печатать текстовый снимок узлов каждые N секунд")
     ap.add_argument("-v", "--verbose", action="store_true")
     pre, _ = ap.parse_known_args(argv)
     if os.path.exists(pre.config):
@@ -745,6 +1049,7 @@ def parse_args(argv):
 
 
 def build_cfg(a):
+    global ELOG
     if not a.worker or not a.token:
         print("Нужны --worker и --token (или yt-ws-client.json). Подробнее: python yt-ws-client.py -h")
         sys.exit(2)
@@ -766,41 +1071,61 @@ def build_cfg(a):
     lh, _, lp = a.listen.rpartition(":")
     cfg.listen_host, cfg.listen_port = (lh or "127.0.0.1"), int(lp)
     cfg.pac_port = a.pac_port
+    cfg.ttl = a.ttl
+    cfg.log_conns = a.log_conns
+    if not a.check and not a.no_log and a.log_file:
+        ELOG = EventLog(a.log_file, a.log_json, a.log_max_mb)
+    cfg.worker_state = "проверяю…"
+    cfg.dash_keep = a.keep
+    cfg.dash_interval = max(0.5, a.dash_interval)
     return cfg
 
 
 async def amain(a):
-    global DASHBOARD
+    global DASH
     cfg = build_cfg(a)
     if a.check:
         hosts = [h.lower() for h in (a.host or [])] or ["redirector.googlevideo.com"]
         return 0 if await run_check(cfg, hosts) else 1
     srv = await asyncio.start_server(lambda r, w: handle_socks(cfg, r, w), cfg.listen_host, cfg.listen_port)
+    log("SOCKS5 слушает %s:%d. Через Worker только %s и только если узел не открывается напрямую (>%.0f с)"
+        % (cfg.listen_host, cfg.listen_port, ", ".join("*." + d for d in cfg.domains), cfg.direct_timeout))
     servers = [srv]
     if cfg.pac_port:
         pac = make_pac(cfg.domains, cfg.listen_host, cfg.listen_port)
         psrv = await asyncio.start_server(lambda r, w: handle_pac(pac, r, w), cfg.listen_host, cfg.pac_port)
         servers.append(psrv)
-    dashboard_task = None
-    if sys.stdout.isatty() and enable_virtual_terminal():
-        DASHBOARD = Dashboard()
-        dashboard_task = asyncio.create_task(DASHBOARD.run())
-    log("SOCKS5 слушает %s:%d. Через Worker только %s и только если узел не открывается напрямую (>%.0f с)" % (cfg.listen_host, cfg.listen_port, ", ".join("*." + d for d in cfg.domains), cfg.direct_timeout))
-    if cfg.pac_port:
         log("PAC-скрипт: http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port))
     log("Остановить: Ctrl+C. Проверка цепочки: --check")
+    if ELOG.logger:
+        log("Журнал переключений: " + os.path.abspath(ELOG.path))
+        ELOG.simple("START", version=VERSION, worker=cfg.w_host, listen="%s:%d" % (cfg.listen_host, cfg.listen_port),
+                    domains=cfg.domains, direct_timeout_s=cfg.direct_timeout,
+                    ttl_s=cfg.ttl, fallback=cfg.fallback,
+                    forced_file=cfg.dec.force_file, python=sys.version.split()[0], platform=sys.platform)
+    health_task = asyncio.ensure_future(worker_health(cfg))
+    dash_task = None
+    if not a.no_dashboard and sys.stdout.isatty():
+        os.system("")  # включает ANSI-последовательности в консоли Windows
+        DASH = True
+        dash_task = asyncio.ensure_future(dashboard(cfg, not a.no_color))
     try:
+        tick = a.status if (a.status and not DASH) else 30
         while True:
-            await asyncio.sleep(30)
-            if VERBOSE:
+            await asyncio.sleep(tick)
+            if not DASH and a.status:
+                update_speeds(time.monotonic())
+                print("\n".join(render_dashboard(cfg, False)), flush=True)
+            elif not DASH and VERBOSE:
                 log("статистика:", STATS)
     finally:
-        for s in servers:
-            s.close()
-        if dashboard_task is not None:
-            dashboard_task.cancel()
-            await asyncio.gather(dashboard_task, return_exceptions=True)
-            DASHBOARD = None
+        ELOG.simple("STOP", stats=json.dumps(STATS, ensure_ascii=False),
+                    nodes=len(NODES), worker_nodes=sum(1 for h in NODES if cfg.dec.get(h) == "worker"))
+        health_task.cancel()
+        if dash_task:
+            dash_task.cancel()
+        for s_ in servers:
+            s_.close()
     return 0
 
 
