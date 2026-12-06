@@ -12,7 +12,7 @@
 
 | Файл | Роль |
 |---|---|
-| `yt-ws-client.py` | Локальный SOCKS5/PAC-клиент, консольная таблица узлов. Python 3.8+, только stdlib, целевая ОС — Windows |
+| `yt-ws-client.py` | Локальный SOCKS5/PAC-клиент, консольная таблица узлов. Python 3.12, только stdlib, целевая ОС — Windows |
 | `yt-proxy-worker.js` | Cloudflare Worker: `/ws` (TCP-реле), `/gv/` (HTTP-прокси), `/diag` (диагностика) |
 | `gv-cf.user.js` | Userscript-порт для браузера: работает через `/gv/` и `/diag` |
 | `README.md`, `AGENTS.md` | Документация и правила |
@@ -88,13 +88,6 @@ python -c "import importlib.util as u; s=u.spec_from_file_location('c','yt-ws-cl
 - Worker URL принимает только HTTPS и не отключает проверку TLS-сертификатов.
 - `run_pair` поддерживает независимый EOF и ограниченное дренирование
   обратного направления; прежний immediate-cancel не возвращать.
-
-## Совместимость с Python 3.8
-
-Нельзя: `X | Y` в аннотациях, `list[str]`/`dict[str, int]` как runtime-типы,
-`match`, `str.removeprefix`/`removesuffix`, `asyncio.to_thread`,
-`asyncio.timeout`, `asyncio.TaskGroup`, объединение словарей через `|`.
-Допустимо: `asyncio.run`, `asyncio.get_running_loop`, f-строки, walrus.
 
 ## Worker (`yt-proxy-worker.js`)
 

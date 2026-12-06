@@ -13,7 +13,7 @@ yt-ws-client.py — локальный клиент: узлы *.googlevideo.com,
      4) всё, что не *.googlevideo.com:443, идёт напрямую как есть.
   TLS между браузером и googlevideo остаётся сквозным, Worker и клиент видят только шифртекст.
 
-Запуск (только стандартная библиотека, Python 3.8+):
+Запуск (только стандартная библиотека, Python 3.12):
   python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token ТВОЙ_ТОКЕН
   python yt-ws-client.py --worker ... --token ... --check [--host rr1---sn-xxxx.googlevideo.com]
 
