@@ -18,6 +18,7 @@
 | `README.md`, `AGENTS.md` | Документация и правила |
 | `SESSION_CHANGES.md` | Запись прошлой сессии (клавиши таблицы, ping). Справка, не спецификация |
 | `HANDOFF.md` | Состояние работы на конец сессии: что сделано, что проверено, открытые пункты |
+| `yt-ws-client-code-audit-remediation-instructions.md` | План аудита и актуальный статус исправлений |
 
 Изменение маршрутов Worker'а, параметров запроса (`dst`, `k`, `__k`) или формата
 ответа `/diag` в одном компоненте требует проверки двух остальных.
@@ -28,6 +29,7 @@
 python -m py_compile yt-ws-client.py
 python yt-ws-client.py --help
 python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_TOKEN --check --host redirector.googlevideo.com
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
 `--check` ходит в сеть. Без доступа к `workers.dev` он честно упадёт с ошибкой
@@ -40,7 +42,7 @@ python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_
 python -c "import importlib.util as u; s=u.spec_from_file_location('c','yt-ws-client.py'); m=u.module_from_spec(s); s.loader.exec_module(m); print(m.make_pac(['googlevideo.com'],'127.0.0.1',1080))"
 ```
 
-Автотестов нет. Для JS-файлов проверка — `node --check yt-proxy-worker.js`
+Локальные Python-тесты используют стандартный `unittest`. Для JS-файлов проверка — `node --check yt-proxy-worker.js`
 (если Node есть; в файле `import`, поэтому при ошибке модуля использовать
 `--input-type=module`) и ручная проверка в браузере.
 
@@ -83,6 +85,9 @@ python -c "import importlib.util as u; s=u.spec_from_file_location('c','yt-ws-cl
   глушит исключения намеренно; в сетевых путях исключения глушить нельзя).
 - Новые аргументы CLI должны работать и из `yt-ws-client.json`: ключи
   JSON подставляются как `set_defaults` с заменой `-` на `_`.
+- Worker URL принимает только HTTPS и не отключает проверку TLS-сертификатов.
+- `run_pair` поддерживает независимый EOF и ограниченное дренирование
+  обратного направления; прежний immediate-cancel не возвращать.
 
 ## Совместимость с Python 3.8
 
