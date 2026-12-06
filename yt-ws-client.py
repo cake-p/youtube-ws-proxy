@@ -207,6 +207,46 @@ class Cfg:
     pass
 
 
+class ConfigurationError(ValueError):
+    pass
+
+
+def validate_worker_url(value):
+    """Проверяет адрес Worker и возвращает (host, port)."""
+    if not value or not isinstance(value, str):
+        raise ConfigurationError("Worker URL не задан")
+    if "://" not in value:
+        raise ConfigurationError("Worker URL должен начинаться с https://")
+    try:
+        u = urlsplit(value)
+    except ValueError as e:
+        raise ConfigurationError("некорректный Worker URL: %s" % e)
+    if u.scheme.lower() != "https":
+        if u.scheme:
+            raise ConfigurationError("Worker URL должен использовать HTTPS, а не %s://" % u.scheme.lower())
+        raise ConfigurationError("Worker URL должен начинаться с https://")
+    if not u.netloc:
+        raise ConfigurationError("Worker URL должен содержать имя хоста")
+    if u.username is not None or u.password is not None:
+        raise ConfigurationError("Worker URL не должен содержать имя пользователя или пароль")
+    if u.path not in ("", "/"):
+        raise ConfigurationError("Worker URL должен указывать на корень Worker, без пути")
+    if u.query or u.fragment:
+        raise ConfigurationError("Worker URL не должен содержать query или fragment")
+    try:
+        host = u.hostname
+        port = u.port
+    except ValueError as e:
+        raise ConfigurationError("некорректный Worker URL: %s" % e)
+    if not host:
+        raise ConfigurationError("Worker URL должен содержать имя хоста")
+    if any(ch.isspace() or ord(ch) < 32 for ch in host):
+        raise ConfigurationError("Worker URL содержит некорректное имя хоста")
+    if port is not None and not (1 <= port <= 65535):
+        raise ConfigurationError("порт Worker должен находиться в диапазоне 1-65535")
+    return host, port or 443
+
+
 def err_text(e):
     m = str(e)
     return "%s: %s" % (type(e).__name__, m) if m else type(e).__name__
@@ -428,6 +468,7 @@ def matches(cfg, host):
 
 REPLAY_MAX = 65536            # сколько байт клиента запоминаем для повтора через Worker
 REQ_MIN = 300                 # клиентская запись не меньше этого размера считается запросом (а не ACK/WINDOW_UPDATE)
+DRAIN_TIMEOUT = 30.0          # максимум ждать ответную сторону после EOF одной стороны
 
 
 def client_chunk(cx, n, now):
@@ -481,6 +522,7 @@ async def pump_ws_to_tcp(ws, writer, nd, cx):
     while True:
         data = await ws.recv()
         if data is None:
+            write_eof(writer)
             return
         now = time.monotonic()
         STATS["down"] += len(data)
@@ -491,22 +533,38 @@ async def pump_ws_to_tcp(ws, writer, nd, cx):
         await writer.drain()
 
 
+def write_eof(writer):
+    """Передает TCP FIN ответной стороне, если ее StreamWriter это поддерживает."""
+    try:
+        if hasattr(writer, "can_write_eof") and writer.can_write_eof():
+            writer.write_eof()
+    except (ConnectionError, OSError, BrokenPipeError):
+        pass
+    except Exception as e:
+        vlog("ошибка передачи EOF:", err_text(e))
+
+
 async def pump_tcp_to_tcp(reader, writer, key):
     while True:
         data = await reader.read(65536)
         if not data:
+            write_eof(writer)
             return
         STATS[key] += len(data)
         writer.write(data)
         await writer.drain()
 
 
-async def run_pair(*coros):
-    """Запускает корутины, ждёт первую завершившуюся, остальные отменяет. Возвращает результаты завершившихся."""
+async def run_pair(*coros, **kwargs):
+    """Прямое/обратное направление завершаются независимо; ответное направление дренируется ограниченное время."""
+    drain_timeout = kwargs.pop("drain_timeout", DRAIN_TIMEOUT)
+    if kwargs:
+        raise TypeError("неизвестный параметр run_pair")
     tasks = [asyncio.ensure_future(c) for c in coros]
     results = []
-    try:
-        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    pending = set(tasks)
+
+    def collect(done):
         for t in done:
             if t.cancelled():
                 continue
@@ -514,12 +572,28 @@ async def run_pair(*coros):
             if err is None:
                 results.append(t.result())
             elif isinstance(err, (ConnectionError, OSError, asyncio.IncompleteReadError)):
-                vlog("обрыв соединения:", err_text(err))   # обычное дело: сторона закрылась или сбросила
+                vlog("обрыв соединения:", err_text(err))
             else:
                 log("ошибка в туннеле:", err_text(err))
+
+    try:
+        done, pending = await asyncio.wait(
+            pending,
+            return_when=asyncio.FIRST_COMPLETED,
+            timeout=drain_timeout,
+        )
+        collect(done)
+        if pending:
+            done, pending = await asyncio.wait(
+                pending,
+                return_when=asyncio.FIRST_COMPLETED,
+                timeout=drain_timeout,
+            )
+            collect(done)
     finally:
         for t in tasks:
-            t.cancel()
+            if not t.done():
+                t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     return results
 
@@ -1225,13 +1299,12 @@ def parse_args(argv):
 def build_cfg(a):
     global ELOG
     if not a.worker or not a.token:
-        print("Нужны --worker и --token (или yt-ws-client.json). Подробнее: python yt-ws-client.py -h")
-        sys.exit(2)
-    u = urlsplit(a.worker if "://" in a.worker else "https://" + a.worker)
+        raise ConfigurationError("нужны --worker и --token (или yt-ws-client.json)")
+    w_host, w_port = validate_worker_url(a.worker)
     cfg = Cfg()
-    cfg.w_ssl = ssl.create_default_context() if u.scheme == "https" else None
-    cfg.w_host = u.hostname
-    cfg.w_port = u.port or (443 if u.scheme == "https" else 80)
+    cfg.w_ssl = ssl.create_default_context()
+    cfg.w_host = w_host
+    cfg.w_port = w_port
     cfg.token = a.token
     cfg.connect_ip = a.connect_ip
     cfg.fallback = not a.no_fallback
@@ -1309,6 +1382,9 @@ def main():
     VERBOSE = a.verbose
     try:
         rc = asyncio.run(amain(a))
+    except ConfigurationError as e:
+        print("ОШИБКА КОНФИГУРАЦИИ:", e, file=sys.stderr)
+        rc = 2
     except KeyboardInterrupt:
         rc = 0
         log("Остановлено. Итого:", STATS)

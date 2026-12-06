@@ -231,7 +231,7 @@ Worker. Она охватывает только TLS-цепочку: если в
 
 | Параметр | Значение по умолчанию | Назначение |
 |---|---:|---|
-| `--worker` | нет | URL Cloudflare Worker |
+| `--worker` | нет | HTTPS-URL Cloudflare Worker без пути, query и fragment |
 | `--token` | нет | Токен клиента и Worker |
 | `--config` | рядом со скриптом | Путь к JSON-конфигурации |
 | `--listen` | `127.0.0.1:1080` | Адрес SOCKS5-сервера |
@@ -260,6 +260,17 @@ Worker. Она охватывает только TLS-цепочку: если в
 
 ```bat
 python yt-ws-client.py --help
+```
+
+Адрес `--worker` должен быть полным HTTPS-URL Cloudflare Worker, например
+`https://NAME.SUBDOMAIN.workers.dev`. HTTP, отсутствующая схема, пути, query,
+fragment, credentials и некорректный порт отклоняются до сетевого подключения.
+TLS-сертификат проверяется стандартным `ssl.create_default_context()`.
+
+Проверка конфигурации и сетевой половинной закрывающейся логики запускается без сети:
+
+```bat
+python -m unittest discover -s tests -p "test_*.py"
 ```
 
 ## Сборка EXE
