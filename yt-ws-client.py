@@ -426,6 +426,7 @@ def matches(cfg, host):
     return any(h == d or h.endswith("." + d) for d in cfg.domains)
 
 
+REPLAY_MAX = 65536            # сколько байт клиента запоминаем для повтора через Worker
 REQ_MIN = 300                 # клиентская запись не меньше этого размера считается запросом (а не ACK/WINDOW_UPDATE)
 
 
@@ -507,8 +508,15 @@ async def run_pair(*coros):
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for t in done:
-            if not t.cancelled() and t.exception() is None:
+            if t.cancelled():
+                continue
+            err = t.exception()
+            if err is None:
                 results.append(t.result())
+            elif isinstance(err, (ConnectionError, OSError, asyncio.IncompleteReadError)):
+                vlog("обрыв соединения:", err_text(err))   # обычное дело: сторона закрылась или сбросила
+            else:
+                log("ошибка в туннеле:", err_text(err))
     finally:
         for t in tasks:
             t.cancel()
@@ -521,6 +529,22 @@ SOCKS_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
 
 def socks_err(code):
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+
+
+async def reply_ok(writer, ws=None, rw=None):
+    """Отправляет клиенту SOCKS_OK. Если клиент уже пропал, закрывает открытые ws/rw, чтобы они не утекли."""
+    try:
+        writer.write(SOCKS_OK)
+        await writer.drain()
+    except BaseException:
+        if ws is not None:
+            await ws.close()
+        if rw is not None:
+            try:
+                rw.close()
+            except Exception:
+                pass
+        raise
 
 
 async def via_worker(cfg, reader, writer, ws, host, nd, first=b"", t_start=None):
@@ -557,7 +581,10 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
 
     async def up():
         while True:
-            data = await reader.read(65536)
+            try:
+                data = await reader.read(65536)
+            except (ConnectionError, OSError):
+                return "client_eof"   # браузер сбросил соединение: это не сбой узла, на Worker не переключаемся
             if not data:
                 return "client_eof"
             now = time.monotonic()
@@ -565,8 +592,11 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
             nd["up"] += len(data)
             nd["last_up"] = nd["last"] = now
             client_chunk(cx, len(data), now)
-            if not first_down.is_set() and len(buffered) < 65536:
-                buffered.extend(data)
+            if not first_down.is_set():
+                if len(buffered) + len(data) <= REPLAY_MAX:
+                    buffered.extend(data)
+                else:
+                    cx["replay_overflow"] = True   # повтор был бы неполным (см. конец race_direct)
             up_started.set()
             rw.write(data)
             await rw.drain()
@@ -624,6 +654,11 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
                         mode = "switch"
                     else:
                         return "ok", b"", cx
+        if mode == "switch" and cx.get("replay_overflow"):
+            # буфер переполнен: повтор через Worker испортил бы TLS, поэтому рвём соединение,
+            # а браузер сам повторит запрос уже на новом соединении
+            cx["reason"] = "replay_overflow"
+            mode = "stall"
         return mode, bytes(buffered), cx
     finally:
         if cx in nd["cx"]:
@@ -646,8 +681,7 @@ async def handle_gv(cfg, reader, writer, host):
     if dec == "worker":
         ws = await try_open_ws(cfg, host)
         if ws is not None:
-            writer.write(SOCKS_OK)
-            await writer.drain()
+            await reply_ok(writer, ws=ws)
             vlog("worker  ->", host)
             await via_worker(cfg, reader, writer, ws, host, nd, t_start=t_start)
             return
@@ -672,14 +706,12 @@ async def handle_gv(cfg, reader, writer, host):
             return
         cfg.dec.set(host, "worker")
         STATS["switched"] += 1
-        writer.write(SOCKS_OK)
-        await writer.drain()
+        await reply_ok(writer, ws=ws)
         await via_worker(cfg, reader, writer, ws, host, nd, t_start=t_start)
         return
     peer = rw.get_extra_info("peername")
     peer_ip = peer[0] if peer else None
-    writer.write(SOCKS_OK)
-    await writer.drain()
+    await reply_ok(writer, rw=rw)
     STATS["active"] += 1
     nd["active"] += 1
     try:
@@ -689,7 +721,7 @@ async def handle_gv(cfg, reader, writer, host):
         nd["active"] -= 1
     if mode == "ok":
         STATS["direct"] += 1
-        if dec != "direct":
+        if dec != "direct" and cx.get("got"):   # «напрямую работает» только если узел реально что-то ответил
             cfg.dec.set(host, "direct")
         vlog("direct  ->", host)
         conn_end(cfg, "direct", host, nd, cx, peer_ip)
@@ -703,7 +735,7 @@ async def handle_gv(cfg, reader, writer, host):
         return
     if mode == "stall":
         note_cut(cfg, host, nd, "direct", cx, "worker")
-        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=t_start, reason="data_stall")
+        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=t_start, reason=cx.get("reason", "data_stall"))
         cfg.dec.set(host, "worker")
         STATS["switched"] += 1
         try:

@@ -1,4 +1,7 @@
 __pycache__/
 .vscode/
+yt-ws-client.json
+gv-bad.txt
 *.bat
 *.log
+*.zip
