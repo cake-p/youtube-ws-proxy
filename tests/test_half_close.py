@@ -1,20 +1,10 @@
 import asyncio
-import importlib.util
 import sys
 import unittest
 from pathlib import Path
-
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-
-spec = importlib.util.spec_from_file_location(
-    "yt_ws_client_half_close",
-    str(ROOT / "yt-ws-client.py"),
-)
-client = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(client)
+import ytws_client as client
 
 
 class RunPairHalfCloseTests(unittest.IsolatedAsyncioTestCase):

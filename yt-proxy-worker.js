@@ -12,7 +12,8 @@
 //
 // Необязательные переменные окружения:
 //   ALLOWED_ORIGINS  — через запятую, откуда разрешён CORS (по умолчанию YouTube)
-//   TCP_DOMAINS      — через запятую, домены для режима /ws (по умолчанию YouTube и googlevideo)
+//   TCP_DOMAINS      — allowlist доменов /ws (безопасный ограниченный список по умолчанию)
+//   TCP_IP_CIDRS     — allowlist IP/CIDR для /ws; по умолчанию пустой (IP запрещены)
 
 import { connect } from "cloudflare:sockets";
 
@@ -22,6 +23,7 @@ const TOKEN_FALLBACK = PLACEHOLDER;
 
 const DEFAULT_ORIGINS = ["https://www.youtube.com", "https://m.youtube.com", "https://music.youtube.com"];
 const DEFAULT_TCP_DOMAINS = ["googlevideo.com", "youtube.com", "youtube-nocookie.com", "ytimg.com", "ggpht.com", "googleusercontent.com", "googleapis.com", "gstatic.com", "google.com"];
+const CF_BLOCKED_TCP_PORTS = new Set([25]);
 
 // HTTP-режим: только узлы googlevideo.com и путь /videoplayback
 const GV_HOST = /^(?:[a-z0-9-]+\.)+googlevideo\.com$/;
@@ -37,11 +39,17 @@ function makeCfg(env) {
   env = env || {};
   const token = String(env.TOKEN || TOKEN_FALLBACK);
   const list = (v, dflt) => (v ? String(v).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : dflt);
+  const tcpDomains = list(env.TCP_DOMAINS, DEFAULT_TCP_DOMAINS);
+  if (tcpDomains.some((domain) => !domain || domain.length > 253 ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i.test(domain))) {
+    throw new Error("invalid TCP_DOMAINS entry");
+  }
   return {
     token,
     configured: token !== PLACEHOLDER && token.length >= 8,
     origins: v_origins(env.ALLOWED_ORIGINS),
-    tcpDomains: list(env.TCP_DOMAINS, DEFAULT_TCP_DOMAINS),
+    tcpDomains,
+    tcpIpCidrs: parseCidrs(env.TCP_IP_CIDRS || ""),
   };
 }
 function v_origins(v) {
@@ -145,8 +153,114 @@ async function handleGv(cfg, request, url) {
 }
 
 // ===== TCP-реле (Python-клиент) =====
+function parseIp(value) {
+  if (typeof value !== "string" || !value) return null;
+  if (value.startsWith("::ffff:")) {
+    const mapped = value.slice(7);
+    const mappedOctets = mapped.split(".");
+    if (mappedOctets.length !== 4 || !mappedOctets.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return null;
+    return { family: 6, words: [0, 0, 0, 0, 0, 0xffff, (Number(mappedOctets[0]) << 8) | Number(mappedOctets[1]), (Number(mappedOctets[2]) << 8) | Number(mappedOctets[3])] };
+  }
+  const octets = value.split(".");
+  if (octets.length === 4 && octets.every((part) => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) {
+    return { family: 4, words: octets.map(Number) };
+  }
+  if (!value.includes(":") || !/^[0-9a-f:]+$/i.test(value)) return null;
+  const halves = value.toLowerCase().split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (left.concat(right).some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+  const missing = 8 - left.length - right.length;
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 1)) return null;
+  return { family: 6, words: left.concat(Array(missing).fill("0"), right).map((part) => parseInt(part || "0", 16)) };
+}
+
+function parseCidrs(value) {
+  if (!value) return [];
+  return String(value).split(",").map((entry) => {
+    const parts = entry.trim().split("/");
+    const ip = parseIp(parts[0]);
+    if (!ip || parts.length > 2 || (parts.length === 2 && !/^\d+$/.test(parts[1]))) throw new Error("invalid TCP_IP_CIDRS entry");
+    if (formatIp(ip) !== parts[0].toLowerCase()) throw new Error("TCP_IP_CIDRS address must be normalized");
+    const bits = ip.family === 4 ? 32 : 128;
+    const prefix = parts.length === 2 ? Number(parts[1]) : bits;
+    if (prefix < 0 || prefix > bits) throw new Error("invalid TCP_IP_CIDRS prefix");
+    const network = { ...ip, prefix };
+    for (let index = 0; index < network.words.length; index++) {
+      const width = ip.family === 4 ? 8 : 16;
+      const used = Math.max(0, Math.min(width, prefix - index * width));
+      if (used < width) {
+        const hostBits = width - used;
+        const hostMask = hostBits === width ? (1 << width) - 1 : (1 << hostBits) - 1;
+        if ((network.words[index] & hostMask) !== 0) throw new Error("TCP_IP_CIDRS must contain network addresses");
+      }
+    }
+    return network;
+  });
+}
+
+function formatIp(ip) {
+  if (ip.family === 4) return ip.words.join(".");
+  const words = ip.words;
+  let bestStart = -1;
+  let bestLength = 1;
+  for (let i = 0; i < words.length;) {
+    if (words[i] !== 0) { i++; continue; }
+    let end = i;
+    while (end < words.length && words[end] === 0) end++;
+    if (end - i > bestLength) { bestStart = i; bestLength = end - i; }
+    i = end;
+  }
+  if (words.slice(0, 5).every((word) => word === 0) && words[5] === 0xffff) {
+    const a = words[6] >> 8, b = words[6] & 255, c = words[7] >> 8, d = words[7] & 255;
+    return `::ffff:${a}.${b}.${c}.${d}`;
+  }
+  if (bestStart < 0) return words.map((word) => word.toString(16)).join(":");
+  const left = words.slice(0, bestStart).map((word) => word.toString(16)).join(":");
+  const right = words.slice(bestStart + bestLength).map((word) => word.toString(16)).join(":");
+  return left + "::" + right;
+}
+
+function cidrContains(cidr, ip) {
+  if (cidr.family !== ip.family) return false;
+  const width = cidr.family === 4 ? 8 : 16;
+  for (let i = 0; i < cidr.words.length; i++) {
+    const used = Math.max(0, Math.min(width, cidr.prefix - i * width));
+    if (used && (cidr.words[i] >> (width - used)) !== (ip.words[i] >> (width - used))) return false;
+  }
+  return true;
+}
+
+const DENIED_IP_CIDRS = [
+  "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+  "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
+  "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+  "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b:1::/48", "100::/64", "2001::/23",
+  "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
+].map((value) => {
+  const [address, prefix] = value.split("/");
+  return { ...parseIp(address), prefix: Number(prefix) };
+});
+
+// Deny rules always take precedence over explicit IP allowlist entries.
+function ipDenied(ip) {
+  for (const cidr of DENIED_IP_CIDRS) {
+    if (cidrContains(cidr, ip)) return true;
+  }
+  return false;
+}
+
+function ipAllowed(cfg, value) {
+  const ip = parseIp(value);
+  if (!ip || ipDenied(ip)) return false;
+  return cfg.tcpIpCidrs.some((cidr) => cidrContains(cidr, ip));
+}
+
 function domainAllowed(cfg, dst) {
-  if (!/^[a-z0-9.-]+$/.test(dst) || dst.length > 253) return false;
+  if (!dst || dst.length > 253 || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i.test(dst)) return false;
+  if (dst === "localhost" || dst.endsWith(".localhost") || parseIp(dst) ||
+      dst === "internal" || dst.endsWith(".internal") || dst === "local" || dst.endsWith(".local")) return false;
   return cfg.tcpDomains.some((d) => dst === d || dst.endsWith("." + d));
 }
 
@@ -165,17 +279,69 @@ async function handleTcp(cfg, request, url) {
   const bad = gate(cfg, request, url);
   if (bad) return bad;
 
-  const dst = (url.searchParams.get("dst") || "").toLowerCase();
-  if (!domainAllowed(cfg, dst)) return new Response("dst not allowed", { status: 403 });
+  const dstValues = url.searchParams.getAll("dst");
+  const ipValues = url.searchParams.getAll("ip");
+  const portValues = url.searchParams.getAll("port");
+  if (dstValues.length > 1 || ipValues.length > 1 || portValues.length > 1) {
+    return new Response("duplicate destination parameter", { status: 400 });
+  }
+  const dstInput = dstValues[0] || "";
+  const dst = dstInput.toLowerCase();
+  const ipText = ipValues.length ? ipValues[0] : null;
+  const portText = portValues.length ? portValues[0] : null;
+  const port = portText === null ? 443 : (/^(?:[1-9]\d{0,4})$/.test(portText) ? Number(portText) : NaN);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return new Response("invalid port", { status: 400 });
+  }
+  if (CF_BLOCKED_TCP_PORTS.has(port)) return new Response("port blocked by platform", { status: 403 });
+  if (ipText !== null) {
+    const parsedIp = parseIp(ipText);
+    if (dstValues.length > 0 || portValues.length === 0 || !parsedIp || formatIp(parsedIp) !== ipText || !ipAllowed(cfg, ipText)) {
+      return new Response("ip not allowed", { status: 403 });
+    }
+  } else {
+    const rawDst = (url.search.match(/[?&]dst=([^&]*)/) || [])[1];
+    if (!rawDst || rawDst !== dstInput || !/^[\x00-\x7f]*$/.test(dstInput) || !domainAllowed(cfg, dst)) return new Response("dst not allowed", { status: 403 });
+  }
 
-  const pair = new WebSocketPair();
-  const client = pair[0];
-  const server = pair[1];
-  server.accept();
-
-  const socket = connect({ hostname: dst, port: 443 });
-  const tcpReader = socket.readable.getReader();
-  const tcpWriter = socket.writable.getWriter();
+  let socket;
+  let tcpReader;
+  let tcpWriter;
+  let pair;
+  let client;
+  let server;
+  try {
+    const ipTarget = ipText !== null ? formatIp(parseIp(ipText)) : null;
+    socket = connect({ hostname: ipTarget || dst, port });
+    let timeoutId;
+    let opened;
+    try {
+      opened = await Promise.race([
+        socket.opened,
+        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("TCP open timeout")), 10000); }),
+      ]);
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    if (ipText === null) {
+      const resolved = parseIp(opened && opened.remoteAddress || socket.remoteAddress);
+      if (!resolved || ipDenied(resolved)) throw new Error("resolved IP is internal or invalid");
+    }
+    pair = new WebSocketPair();
+    client = pair[0];
+    server = pair[1];
+    server.accept();
+    tcpReader = socket.readable.getReader();
+    tcpWriter = socket.writable.getWriter();
+  } catch (e) {
+    if (server) {
+      try { server.close(1011, "tcp connect failed"); } catch (closeError) { /* ignore */ }
+    }
+    if (socket) {
+      try { await socket.close(); } catch (closeError) { /* ignore */ }
+    }
+    return new Response("TCP connect failed", { status: 502 });
+  }
   let closing = false;
 
   const shutdown = (code, reason) => {

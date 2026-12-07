@@ -2,20 +2,9 @@ import ssl
 import sys
 import unittest
 from pathlib import Path
-
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-import importlib.util
-
-
-spec = importlib.util.spec_from_file_location(
-    "yt_ws_client",
-    str(ROOT / "yt-ws-client.py"),
-)
-client = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(client)
+import ytws_client as client
 
 
 class WorkerUrlValidationTests(unittest.TestCase):
@@ -72,6 +61,8 @@ class WorkerUrlValidationTests(unittest.TestCase):
             "https://example.workers.dev?token=test",
             "https://example.workers.dev#fragment",
             "https://example.workers.dev:bad",
+            "https://worker。example.com",
+            "https://bad_name.example.com",
         ):
             with self.subTest(value=value):
                 with self.assertRaises(client.ConfigurationError):
