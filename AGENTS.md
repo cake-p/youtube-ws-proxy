@@ -1,224 +1,176 @@
 # AGENTS.md
 
-Этот файл предназначен для ИИ-ассистентов и разработчиков, работающих над
-`yt-ws-client.py`.
+Rules for AI agents and developers. Claude Code reads this file via CLAUDE.md.
+Known issues, legacy, audit status: `docs/NOTES.md`. Session state: `docs/PROGRESS.md`.
 
-## Назначение проекта
+## Project
 
-Проект представляет собой односистемный локальный Python-клиент:
+Local SOCKS5 client (Python 3.12, stdlib only, target OS: Windows), a
+Cloudflare Worker and a browser userscript. All three share one token and
+one Worker interface.
 
-- принимает SOCKS5-запросы;
-- обслуживает адреса `*.googlevideo.com` на порту 443;
-- сначала пробует прямое соединение;
-- при таймауте, обрыве или сбросе прямого соединения до первого ответа
-  переключает уже начавшееся соединение в WebSocket-туннель к Cloudflare Worker;
-- отдает PAC-файл для браузера;
-- умеет проверять доступность Worker и TLS-туннеля;
-- показывает живую таблицу узлов (ручной выбор маршрута, ping) и пишет журнал
-  переключений `yt-ws-client.log`.
+- SOCKS5 on `127.0.0.1:1080`. DNS host `*.googlevideo.com`:443 goes
+  direct first and switches to the Worker on timeout/reset before the first
+  reply (`handle_gv`). Every other TCP destination goes to the Worker only,
+  with no direct fallback (`select_socks_route`).
+- PAC (`127.0.0.1:8089`) sends only googlevideo to SOCKS5. It is optional:
+  `--pac-port 0` disables PAC only, never the routing.
+- Console node table (manual route D/W/A, ping) and event log
+  `yt-ws-client.log`.
 
-Основная логика находится в `yt-ws-client.py`.
+## Project map
 
-Рядом лежат Cloudflare Worker (`yt-proxy-worker.js`) и userscript для браузера
-(`gv-cf.user.js`). Все три компонента используют общий токен и общий интерфейс
-Worker'а. Изменение маршрутов Worker'а (`/ws`, `/gv/`, `/diag`), параметров
-запроса (`dst`, `k`, `__k`) или формата ответа `/diag` в одном компоненте
-требует проверки двух остальных.
+Read this first. Open only the files the task needs.
 
-## План развития
+| Path | Role |
+|---|---|
+| `yt-ws-client.py` | Launcher only (`from ytws_client import *`) |
+| `ytws_client/cli.py` | Args, JSON config, `build_cfg`, PAC server, `amain` |
+| `ytws_client/config.py` | `Cfg`, `ConfigurationError`, `validate_worker_url` |
+| `ytws_client/routing.py` | Pure: `matches_googlevideo`, `select_socks_route`, `make_pac` |
+| `ytws_client/proxy.py` | SOCKS5 parsing, `handle_socks`, `handle_gv`, `race_direct`, `via_worker`, `run_pair`, pumps |
+| `ytws_client/decisions.py` | `Decisions`: manual > force-file > TTL cache |
+| `ytws_client/worker_ws.py` | RFC 6455 client (`websocket.py` re-exports it) |
+| `ytws_client/runtime.py` | `STATS`, `NODES`, `log`, `EventLog`, `emit` |
+| `ytws_client/dashboard.py` | Table, keys, ping |
+| `ytws_client/diagnostics.py` | `--check`, `worker_health` |
+| `ytws_client/policy.py` | Re-exports routing functions for tests |
+| `yt-proxy-worker.js` | Worker: `/ws` (TCP relay), `/gv/` (HTTP), `/diag` |
+| `gv-cf.user.js` | Userscript: `/gv/`, `/diag` |
+| `tests/` | `unittest` suite |
 
-Развивать локальные прокси-режимы поэтапно, сохраняя существующее поведение
-YouTube и совместимость аргументов командной строки. Пункты 1 и 2
-реализовывать совместно: обычный SOCKS5 с первого этапа должен быть отделён
-от YouTube-маршрутизации, а не временно смешан с ней с последующим разделением.
+A change to Worker routes, query parameters (`dst`, `ip`, `port`, `k`, `__k`)
+or the `/diag` response in one component requires checking the other two.
 
-1. **Обычный SOCKS5 без PAC с отдельной политикой маршрутизации.** Приложение,
-   настроенное напрямую на локальный SOCKS5, должно направлять через него
-   TCP-подключения к любым адресам; PAC для этого не требуется. Сразу
-   предусмотреть явное разделение обычного SOCKS5-режима и YouTube-режима
-   (см. пункт 2), чтобы универсальный прокси не унаследовал выборочную логику
-   Worker и изменения одной политики не меняли другую. Сейчас SOCKS5 уже
-   принимает произвольные назначения: адреса, не подходящие под YouTube-фильтр,
-   соединяются напрямую. Это не означает отправку всех соединений через Worker:
-   Worker ограничен разрешёнными доменами и портом 443.
-2. **Изолировать YouTube-маршрутизацию.** В отдельном YouTube-режиме оставить
-   прямое подключение и переключение на Worker только для
-   `*.googlevideo.com:443`, а PAC направляет только эти домены в локальный
-   SOCKS5. В обычном SOCKS5-режиме все подключения идут напрямую, без
-   YouTube-переключений на Worker; PAC не включается по умолчанию. Обе политики
-   должны быть независимы, при этом запуск без указания режима сохраняет прежнее
-   поведение.
-3. **Добавить HTTP CONNECT-мост к SOCKS5.** Поднять отдельный локальный HTTP
-   listener для приложений, которые не поддерживают SOCKS5. Принимать CONNECT,
-   передавать целевой `host:port` существующему локальному SOCKS5-серверу
-   посредством SOCKS5 CONNECT и после успешного ответа организовать двунаправленную
-   передачу данных. Так маршрутизация остаётся общей и не дублируется.
-   Listener по умолчанию должен быть выключен и привязан к loopback; порт
-   настраивается. Корректно обрабатывать ошибки HTTP/SOCKS5, отмену и закрытие
-   обоих потоков, а также IPv4/IPv6. Обычные HTTP-запросы (не CONNECT) в этот
-   этап не входят.
-
-Перед реализацией проверять, какие возможности уже покрыты текущим
-`handle_socks`; не добавлять режимы или дублирующий код без подтверждённой
-необходимости. Для новых режимов сохранять конфигурацию через CLI и
-`yt-ws-client.json`, документировать параметры в `README.md` и добавить
-сфокусированные тесты на маршрутизацию, HTTP CONNECT и ошибки моста.
-
-## Среда и зависимости
-
-- целевая среда: Windows;
-- целевой Python: 3.12;
-- сторонние runtime-пакеты не используются;
-- PyInstaller нужен только для необязательной сборки EXE;
-- Worker написан под Cloudflare Workers (ES-модули, без Node-API), userscript —
-  обычный браузерный JavaScript; сборки у них нет.
-
-Не добавляйте зависимости или инфраструктурные файлы без явной необходимости.
-Новый код должен ориентироваться на Python 3.12.
-
-## Запуск
-
-Запуск обычного сервера:
+## Commands
 
 ```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN
-```
-
-Проверка конфигурации:
-
-```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --check
-```
-
-Справка:
-
-```bat
-python yt-ws-client.py --help
-```
-
-Для локального запуска без изменения скрипта можно создать
-`yt-ws-client.json`:
-
-```json
-{
-  "worker": "https://NAME.SUBDOMAIN.workers.dev",
-  "token": "YOUR_TOKEN"
-}
-```
-
-Не запускайте измененный код с реальным production-токеном в логах или
-автотестах.
-
-## Правила изменений
-
-- Делайте минимальные и локальные изменения.
-- Сохраняйте совместимость существующих аргументов командной строки.
-- Сохраняйте стандартный поток вывода, формат логов и ориентир на Python 3.12.
-- Не меняйте протокол WebSocket или формат `/ws?dst=...&k=...` без явной
-  необходимости.
-- Не изменяйте поведение TLS прозрачно: клиент передает только шифрованные
-  байты и не должен подменять сертификаты или расшифровывать трафик.
-- Не меняйте доменный фильтр и правило порта 443 без проверки прямых и
-  автоматических маршрутов.
-- Старайтесь переиспользовать существующие методы `run_pair`, `pump_*`,
-  `direct_connect`, `try_open_ws`, `reply_ok` и `Decisions`.
-- Не добавляйте потоковый вывод или панель поверх уже существующего механизма
-  логирования без учета режима псевдотерминала и перенаправления stdout. При
-  включённой таблице сообщения выводите только через `log()`.
-- Ручной маршрут (`D` и `W` в таблице) не должен автоматически переключаться на
-  другой путь: каждая новая fallback-ветка в `handle_gv` проверяет
-  `cfg.dec.is_manual(host)`.
-- Ошибка чтения у браузера (сброс соединения) не считается сбоем узла: из-за неё
-  нельзя ни переключать узел на Worker, ни помечать его `direct`. Узел
-  помечается `direct` только после реального ответа.
-- Всё, что открыто до отправки `SOCKS_OK` (`ws`, `rw`), закрывайте через
-  `reply_ok`, если клиент мог пропасть.
-
-## Стиль кода
-
-- Файл использует отступы в четыре пробела.
-- Сохраняйте близкий к существующему нейтральный нейминг на английском для новых
-  символов.
-- Пользовательские сообщения и комментарии в основном написаны на русском:
-  поддерживайте этот стиль для интерфейсных изменений.
-- Старайтесь не загромождать код типовыми аннотациями там, где проект не использует
-  модульную систему типов.
-- Исключения не должны молча подавляться в новых сетевых путях. `run_pair`
-  пишет неожиданные исключения в лог, а обычные обрывы соединения — только с `-v`.
-- Не оставляйте временные print-вызовы и отладочные дампы данных.
-
-## Сетевые и асинхронные изменения
-
-Все сетевые операции должны учитывать отмену и закрытие потоков.
-При добавлении новых asyncio-задач обязательно освобождайте writer и отменяйте
-сопутствующие задачи в `finally`.
-
-Особое внимание уделяйте следующим рискам:
-
-- двойному закрытию сокета или уже отмененной задачи;
-- утечкам счетчиков `STATS`;
-- зависанию `race_direct`;
-- потере буфера `first` при переключении на Worker (буфер ограничен `REPLAY_MAX`;
-  при переполнении на Worker не переключаемся, соединение рвётся);
-- обработке IPv4 и IPv6;
-- некорректному разбору SOCKS5-запросов;
-- замыканию или переполнению кэша решений.
-- Worker URL должен оставаться только HTTPS; не возвращайте поддержку HTTP
-  или отключайте проверку TLS-сертификатов.
-- Направления `run_pair` завершаются независимо: не отменяйте обратную сторону
-  сразу после EOF; дренируйте ответ ограниченное время и передавайте FIN через
-  `write_eof()` там, где StreamWriter поддерживает это API.
-
-## Проверка
-
-Используется стандартный `unittest` из Python без сторонних зависимостей.
-Полный локальный набор запускается одной командой:
-
-```bat
-python -m unittest discover -s tests -p "test_*.py"
-```
-
-Минимальная проверка изменений:
-
-1. Проверьте синтаксис:
-
-```bat
+python -m compileall -q ytws_client
 python -m py_compile yt-ws-client.py
-```
-
-2. Проверьте справку:
-
-```bat
 python yt-ws-client.py --help
-```
-
-3. При изменении конфигурации или порта проверьте запуск с тестовыми
-   значениями:
-
-```bat
+python -m unittest discover -s tests -p "test_*.py"
+node --check yt-proxy-worker.js
 python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_TOKEN --check --host redirector.googlevideo.com
 ```
 
-4. Для сетевых изменений дополнительно проверьте PAC-файл и ручной SOCKS5
-   маршрут в браузере. Временно отключите QUIC для чистого теста.
-5. При изменении `race_direct` и `handle_gv` проверьте локально сценарии:
-   сброс соединения браузером, переключение по таймауту, переполнение буфера
-   повтора, закрытие `ws` и `rw`, если клиент пропал до `SOCKS_OK`.
-6. Для JS-файлов выполните `node --check yt-proxy-worker.js` (если Node есть) и
-   проверьте userscript в браузере.
+- `--check` needs the network. Without access to `workers.dev` it fails in
+  `/diag`: that is not a code bug.
+- `--help` only proves that the CLI imports. It does not replace compile and tests.
+- No linter, formatter or type checker is configured. Do not add one.
+- Pure functions: `python -c "import ytws_client as c; print(c.make_pac(['googlevideo.com'],'127.0.0.1',1080))"`
 
-Если вы добавляете тестовый фреймворк, сначала создайте минимальные unit-тесты
-для чистых функций и затем интеграционные тесты для сетевых сценариев.
+## Code rules
 
-## Безопасность
+- One module, one responsibility. Put new logic in the module that owns that
+  concern, or in a new module.
+- New functions: aim for 50 lines or fewer. New files: 300 lines or fewer.
+  Do not split or reformat existing code (`proxy.py`, `handle_gv`) as a side
+  effect of another task.
+- Minimal diff. No unrelated renames, no whole-file reformatting.
+- No new dependencies, abstractions or infrastructure files without asking.
+- Reuse `run_pair`, `pump_*`, `direct_connect`, `try_open_ws`, `open_ws`,
+  `reply_ok`, `Decisions`.
+- Indent: 4 spaces (Python), 2 spaces (JS). Neutral English names.
+- Comments in English; explain why, not what. Do not mass-translate old
+  Russian comments; translate a comment when you touch its line.
+- User-facing text (log messages, CLI help, table, README) stays Russian.
+- Dense style (semicolons, one-line `if`) exists in `cli.py`, `proxy.py`,
+  `dashboard.py`. Do not extend it in new code.
+- No stray `print` or debug dumps. With the dashboard on, write only via `log()`.
+- Do not swallow exceptions in network paths. `run_pair` logs unexpected
+  errors; ordinary disconnects only with `-v`. `EventLog.event` is the one
+  intentional exception.
+- A new CLI argument must also work from `yt-ws-client.json` (keys: `-` -> `_`
+  via `set_defaults`), be documented in `README.md` and covered by a test.
 
-- Никогда не вставляйте реальные Worker-токены в README, AGENTS.md, логи,
-  комментарии или фиксации кода.
-- Не публикуйте или не расшаривайте локальные конфигурационные файлы.
-  `yt-ws-client.json`, `gv-bad.txt` и `*.log` перечислены в `.gitignore`; не
-  убирайте эти строки.
-- Файл `gv-bad.txt` может содержать внутренние узлы или URL: не добавляйте его
-  в документацию целиком.
-- При обнаружении реального токена в файле, истории или выдаче команды замените
-  его и перезапустите сервис с новым токеном.
-- Не расширяйте доменное или сетевое разрешение проекта без явного запроса.
+## Invariants (do not break)
+
+Routing
+- Only DNS ATYP + port 443 + googlevideo goes to `handle_gv`. Everything else
+  is Worker-only: no `Decisions`, no `gv-bad.txt`, no direct connect, SOCKS
+  reply `4` on failure.
+- Priority for googlevideo: manual `D`/`W` > force-file > TTL cache > Direct First.
+- Manual `D`/`W` never switches path automatically: every fallback branch in
+  `handle_gv` checks `cfg.dec.is_manual(host)`.
+- A browser-side read error is not a node failure: no switch to Worker, no
+  `direct` mark. Mark `direct` only after a real reply (`cx["got"]`).
+
+Tunnels
+- Bytes in `first` must reach the Worker in `via_worker`. If the replay buffer
+  exceeds `REPLAY_MAX`, do not switch; drop the connection.
+- Close everything opened before `SOCKS_OK` (`ws`, `rw`) via `reply_ok`.
+- `STATS["active"]` and `nd["active"]` change in `try/finally`; `cx` is removed
+  from `nd["cx"]` in `finally`.
+- Wrap `transport.abort()` / `close()` in `try/except` (double close).
+- `run_pair` directions finish independently: bounded drain, EOF via
+  `write_eof()`. Do not return to immediate cancel.
+
+Security
+- Worker URL is HTTPS only; TLS verification stays on. The client forwards
+  encrypted bytes only and never replaces or decrypts certificates.
+- `--listen` accepts loopback only.
+- Worker: every route except `/` passes `gate()`. `/ws` domains come from
+  `TCP_DOMAINS` / `DEFAULT_TCP_DOMAINS`; IPs only via a non-empty
+  `TCP_IP_CIDRS` (empty = all IPs denied; deny ranges always win). No `101`
+  before `socket.opened` succeeds. `/gv/` query is not re-encoded; client
+  cookies are never forwarded.
+- Userscript: no `innerHTML` (Trusted Types); `localStorage` keys `gvcf.v1`,
+  `gvcf.mode` need a migration before renaming; `WORKER`/`TOKEN` stay placeholders.
+
+## Tests
+
+- Standard `unittest`, files `tests/test_*.py`. Deterministic: no live Worker,
+  no real tokens, no public services.
+- Bug fix: add a regression test that uses the real class, not a stub.
+- New routing, protocol or security logic: add unit tests, including negative cases.
+- Network paths: use local fakes (see `tests/test_half_close.py`).
+- Assert observable behavior, not only that code runs.
+- Worker and userscript have no automated tests yet. Do not claim they are covered.
+
+## Before finishing
+
+1. Run compile, `--help` and the full test suite. Report the real counts.
+2. Re-read your diff: leftover debug, double close, leaked counters, a
+   fallback that ignores manual mode, IPv4/IPv6.
+3. Check the result against the task. Update `README.md` for any change in
+   keys, CLI parameters or Worker routes.
+4. State what was not verified: browser (PAC or SOCKS5, QUIC off), real Worker,
+   Windows console (`msvcrt`), `node --check`.
+
+## Long tasks
+
+- Keep `docs/PROGRESS.md`: done, verified, next, decisions, open questions.
+- Update it after each milestone, not only at the end.
+- If the context is getting full, save state there and stop.
+
+## Boundaries
+
+Ask first:
+- changing the `/ws` protocol or query parameters;
+- the domain filter or the port 443 rule;
+- Worker allowlists, TLS behavior, new dependencies, deleting files.
+
+Never:
+- put a real token in files, commands, logs, tests or comments;
+- publish `yt-ws-client.json`, `gv-bad.txt`, `*.log` or remove them from
+  `.gitignore`; do not paste `gv-bad.txt` into docs;
+- allow an HTTP Worker URL, disable certificate checks or bind `--listen`
+  to a non-loopback address;
+- widen domain or network permissions without an explicit request.
+
+If a real token shows up in a file, history or command output, replace it
+and restart with a new one.
+
+## Roadmap
+
+HTTP CONNECT bridge to the local SOCKS5 (not implemented). Separate loopback
+listener, off by default, configurable port. Takes `CONNECT host:port`, opens
+SOCKS5 CONNECT to the existing server and relays both ways. Handle HTTP and
+SOCKS5 errors, cancellation, closing both streams, IPv4/IPv6. Plain HTTP
+requests (non-CONNECT) are out of scope. Check what `handle_socks` already
+covers before adding code. Needs CLI + JSON config, README and tests.
+
+## Language
+
+- Code, comments, agent docs: English.
+- Replies to the user: Russian.
