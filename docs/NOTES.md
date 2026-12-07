@@ -15,9 +15,6 @@ Statuses come from code review on 2026-12-07 unless marked "run".
 
 ## Audit status
 
-Source plan: `yt-ws-client-code-audit-remediation-instructions.md` (its status
-block is outdated; update it after confirming the items below).
-
 | Item | Status |
 |---|---|
 | 1.3 HTTPS-only Worker URL | Done, tests in `tests/test_worker_url.py` |

@@ -173,4 +173,3 @@ covers before adding code. Needs CLI + JSON config, README and tests.
 ## Language
 
 - Code, comments, agent docs: English.
-- Replies to the user: Russian.

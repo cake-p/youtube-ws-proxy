@@ -1,5 +1,7 @@
 __pycache__/
 .vscode/
+docs/*
+!docs/NODES.md
 yt-ws-client.json
 gv-bad.txt
 *.bat
