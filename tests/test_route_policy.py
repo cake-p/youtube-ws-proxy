@@ -1,12 +1,13 @@
 import asyncio
 import sys
 import unittest
+import ytws_client as client
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import ytws_client as client
 
 class RoutePolicyTests(unittest.TestCase):
     def test_googlevideo_exact_and_suffix(self):

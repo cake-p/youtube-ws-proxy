@@ -12,6 +12,7 @@ class Decisions:
         self.ttl, self.force_file = ttl, force_file
         self.d, self.manual, self.forced = {}, set(), set()
         self._mt = None
+
     def _reload(self):
         if not self.force_file:
             return
@@ -31,6 +32,7 @@ class Decisions:
                     elog.simple("FORCED_FILE_LOADED", file=self.force_file, count=len(self.forced))
             except OSError:
                 self.forced = set()
+
     def get(self, host):
         self._reload()
         if host in self.manual:
@@ -41,11 +43,12 @@ class Decisions:
         if decision and decision[1] > time.time():
             return decision[0]
         return None
+
     def set(self, host, decision, manual=False):
         if decision not in ("direct", "worker"):
             raise ValueError("decision must be direct or worker")
         if self.d.get(host, (None, 0))[0] != decision:
-            vlog("решение:", host, "->", decision)
+            vlog("Решение:", host, "->", decision)
         self.d[host] = (decision, time.time() + self.ttl)
         if manual:
             self.manual[host] = decision
@@ -56,8 +59,10 @@ class Decisions:
             if len(self.d) > 4000:
                 for key in list(self.d)[:len(self.d) - 4000]:
                     self.d.pop(key, None)
+
     def is_manual(self, host):
         return host in self.manual
+        
     def set_auto(self, host):
         self.manual.pop(host, None)
         self.d.pop(host, None)

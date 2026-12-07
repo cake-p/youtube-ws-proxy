@@ -18,6 +18,7 @@ DRAIN_TIMEOUT = 30.0
 
 def socks_err(code):
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
+    
 async def direct_connect(host, port):
     return await asyncio.open_connection(host, port)
 
@@ -34,15 +35,18 @@ async def close_writer(writer):
             await wait_closed()
         except (ConnectionError, OSError):
             pass
+
 async def close_ws(ws):
     if ws is not None:
-        await ws.close() 
+        await ws.close()
+
 async def open_ws(cfg, dst, port=443, ip=None):
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
         raise ValueError("destination port must be between 1 and 65535")
     target = "ip=%s" % quote(ip, safe="") if ip is not None else "dst=%s" % quote(dst, safe="")
     path = "/ws?%s&port=%d&k=%s" % (target, port, quote(cfg.token, safe=""))
     return await WebSocket.connect(cfg.w_host, cfg.w_port, path, cfg.w_ssl, cfg.connect_ip)
+
 async def try_open_ws(cfg, host, port=443, ip=None):
     try:
         return await open_ws(cfg, host, port=port, ip=ip)
@@ -89,6 +93,7 @@ async def pump_tcp_to_ws(reader, ws, nd, cx):
         nd["last_up"] = nd["last"] = now
         client_chunk(cx, len(data), now)
         await ws.send(data)
+
 async def pump_ws_to_tcp(ws, writer, nd, cx):
     while True:
         data = await ws.recv()
@@ -99,17 +104,20 @@ async def pump_ws_to_tcp(ws, writer, nd, cx):
         nd["last_down"] = nd["last"] = now
         server_chunk(nd, cx, "worker", len(data), now)
         writer.write(data); await writer.drain()
+
 def write_eof(writer):
     try:
         if hasattr(writer, "can_write_eof") and writer.can_write_eof(): writer.write_eof()
     except (ConnectionError, OSError, BrokenPipeError): pass
     except Exception as error: vlog("ошибка передачи EOF:", err_text(error))
+
 async def pump_tcp_to_tcp(reader, writer, key):
     while True:
         data = await reader.read(65536)
         if not data:
             write_eof(writer); return
         STATS[key] += len(data); writer.write(data); await writer.drain()
+
 async def run_pair(*coros, **kwargs):
     drain_timeout = kwargs.pop("drain_timeout", DRAIN_TIMEOUT)
     if kwargs: raise TypeError("неизвестный параметр run_pair")
@@ -133,6 +141,7 @@ async def run_pair(*coros, **kwargs):
             if not task.done(): task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
     return results
+
 async def reply_ok(writer, ws=None, rw=None):
     try:
         writer.write(SOCKS_OK); await writer.drain()
@@ -151,6 +160,7 @@ async def reply_ok(writer, ws=None, rw=None):
             except Exception as error:
                 vlog("ошибка закрытия direct до SOCKS_OK:", err_text(error))
         raise
+
 async def via_worker(cfg, reader, writer, ws, host, nd, first=b"", t_start=None):
     cx = {"t0": time.monotonic()}; nd["cx"].append(cx)
     try:
@@ -198,11 +208,13 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
                 writer.write(data); await writer.drain()
             except (ConnectionError, OSError):
                 return "client_error"
+
     async def watchdog():
         await up_started.wait()
         if first_down.is_set(): return "ok"
         try: await asyncio.wait_for(first_down.wait(), cfg.direct_timeout); return "ok"
         except asyncio.TimeoutError: return "timeout"
+
     tasks = [asyncio.ensure_future(coro) for coro in (up(), down(), watchdog())]
     up_task, down_task, watch_task = tasks; pending = set(tasks); mode = "ok"
     try:

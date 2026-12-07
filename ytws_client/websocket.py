@@ -1,4 +1,4 @@
-"Compatibility imports for the package's RFC 6455 implementation."""
+# Compatibility imports for the package's RFC 6455 implementation.
 
 from .worker_ws import GUID, WebSocket, _mask
 from .runtime import VERSION

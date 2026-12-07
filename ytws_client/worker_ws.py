@@ -5,10 +5,10 @@ import base64
 import hashlib
 import os
 import struct
+from .runtime import VERSION
 
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-from .runtime import VERSION
 
 def _mask(data: bytes, key: bytes) -> bytes:
     if not data:
@@ -19,6 +19,7 @@ def _mask(data: bytes, key: bytes) -> bytes:
 class WebSocket:
     def __init__(self, reader, writer):
         self.r, self.w, self.closed = reader, writer, False
+        
     @classmethod
     async def connect(cls, host, port, path, ssl_ctx, connect_host=None, timeout=12):
         reader, writer = await asyncio.wait_for(
@@ -105,6 +106,7 @@ class WebSocket:
                     await self.w.drain()
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             return None
+
     async def close(self):
         if self.closed:
             return

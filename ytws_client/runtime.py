@@ -35,8 +35,6 @@ def set_event_log(value):
     global ELOG
     ELOG = value
 
-
-
 def log(*parts):
     message = " ".join(str(part) for part in parts)
     if DASH:
@@ -59,6 +57,7 @@ def node(host):
     if stats is None:
         stats = NODES[host] = new_node_stats()
     return stats
+
 class EventLog:
     def __init__(self, path=None, as_json=False, max_mb=2.0, backups=5):
         self.path, self.as_json, self.logger = path, as_json, None
@@ -73,9 +72,11 @@ class EventLog:
                 self.logger = logger
             except OSError as error:
                 print("Не удалось открыть лог-файл %s: %s" % (path, error))
+
     @staticmethod
     def now():
         return datetime.datetime.now().astimezone().isoformat(timespec="milliseconds")
+
     def event(self, kind, timestamp, fields):
         if not self.logger:
             return
@@ -99,6 +100,7 @@ class EventLog:
             self.logger.info(line)
         except Exception:
             pass
+
     def simple(self, kind, **fields):
         self.event(kind, self.now(), fields)
 
@@ -144,12 +146,14 @@ def emit(cfg, kind, host, ip=None, nd=None, cx=None, t_start=None, brief=False, 
     if not brief:
         fields.update(forced=host in cfg.dec.forced, direct_timeout_s=cfg.direct_timeout,
                       ttl_s=cfg.ttl, switches_total=STATS["switched"], worker=cfg.worker_state[:80])
+
     def write(ips, source):
         record = {"host": host}
         if ips:
             record.update(ip=ips, ip_source=source)
         record.update(fields)
         elog.event(kind, timestamp, record)
+
     if ip:
         write(ip, "direct_peer")
     else:
@@ -168,7 +172,6 @@ def conn_end(cfg, path, host, nd, cx, ip=None):
     if cx.get("t_up") is not None and cx.get("t_first") is not None:
         extra["ttfb_ms"] = int((cx["t_first"] - cx["t_up"]) * 1000)
     emit(cfg, "CONN", host, ip=ip, cx=cx, t_start=cx.get("t0"), brief=True, **extra)
-
 
 def event_log():
     return ELOG

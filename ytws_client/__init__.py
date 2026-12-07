@@ -1,10 +1,7 @@
-"Modular implementation package for the yt-ws-client application."""
+# Modular implementation package for the yt-ws-client application.
+
 from .config import Cfg, ConfigurationError, validate_worker_url
 from .routing import matches_googlevideo, select_socks_route, make_pac
-
-def matches(cfg, host):
-    normalized = host.lower().rstrip(".")
-    return any(normalized == domain or normalized.endswith("." + domain) for domain in cfg.domains)
 from .decisions import Decisions
 from .worker_ws import WebSocket
 from .proxy import (
@@ -28,6 +25,10 @@ from .dashboard import SELECTED_HOST, DASH_HOSTS, KEY_QUEUE, KEY_READER_STARTED
 from . import runtime as _runtime
 from . import dashboard as _dashboard
 
+
+def matches(cfg, host):
+    normalized = host.lower().rstrip(".")
+    return any(normalized == domain or normalized.endswith("." + domain) for domain in cfg.domains)
 
 def __getattr__(name):
     if name in ("ELOG", "DASH", "VERBOSE"):

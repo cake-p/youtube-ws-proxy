@@ -1,11 +1,12 @@
 import asyncio
 import sys
 import unittest
+import ytws_client as client
 from pathlib import Path
+
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import ytws_client as client
-
 
 class RunPairHalfCloseTests(unittest.IsolatedAsyncioTestCase):
     async def test_remaining_direction_is_allowed_to_finish(self):

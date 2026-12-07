@@ -18,7 +18,6 @@ from .dashboard import dashboard, render_dashboard, update_speeds
 from .diagnostics import run_check, worker_health
 
 
-
 async def handle_pac(pac, reader, writer):
     try:
         request = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
