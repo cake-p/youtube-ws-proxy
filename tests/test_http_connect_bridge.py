@@ -27,6 +27,11 @@ class ConfigLoadingTests(unittest.TestCase):
         argv = list(BASE_ARGS) + list(extra)
         if config is not None:
             argv += ["--config", config]
+        elif not config:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "empty.toml"
+                path.write_text("", encoding="utf-8")
+                return client.build_cfg(client.parse_args(argv + ["--config", str(path)]))
         return client.build_cfg(client.parse_args(argv))
 
     def test_default_port_zero_disables_bridge(self):
@@ -741,7 +746,8 @@ class BridgeCloseSafetyTests(unittest.IsolatedAsyncioTestCase):
 
 
 def lifecycle_args(extra=()):
-    return client.parse_args(list(BASE_ARGS) + ["--pac-port", "0", "--no-dashboard", "--status", "1"] + list(extra))
+    return client.parse_args(list(BASE_ARGS) + ["--pac-port", "0", "--http-connect-port", "0",
+                                                "--no-dashboard", "--status", "1"] + list(extra))
 
 
 class LocalSocks5Connect:

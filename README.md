@@ -170,3 +170,5 @@ SOCKS5-клиент) и `ytws_client/http_connect_bridge.py` (listener и relay)
 
 Для сборки необязательного EXE установите PyInstaller и выполните
 `pyinstaller --onefile youtube-ws-proxy.py`.
+
+Проект распространяется по [лицензии MIT](./LICENSE).

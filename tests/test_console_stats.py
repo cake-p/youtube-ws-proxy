@@ -67,6 +67,11 @@ class EventsFilterConfigTests(unittest.TestCase):
         argv = list(BASE_ARGS) + list(extra)
         if config is not None:
             argv += ["--config", config]
+        else:
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "empty.toml"
+                path.write_text("", encoding="utf-8")
+                argv += ["--config", str(path)]
         return client.build_cfg(client.parse_args(argv))
 
     def tearDown(self):

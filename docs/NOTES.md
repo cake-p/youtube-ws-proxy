@@ -45,7 +45,9 @@ Audit updated on 2026-12-09.
   `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
   121 tests. The suite passes after restoring the default `http_connect_port = 0`
-  and placeholder credentials in local ignored TOML configuration.
+  and placeholder credentials in local ignored TOML configuration. Test config
+  helpers use isolated empty TOML files and CLI overrides so a developer's local
+  credentials or listener ports cannot change test expectations.
 - Network tests use ephemeral loopback ports instead of fixed application defaults
   (`1080`, `8089`, `18080`), so an already-running local proxy should not block
   the suite.
