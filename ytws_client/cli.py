@@ -9,6 +9,8 @@ import ssl
 import sys
 import time
 from .config import Cfg, ConfigurationError, validate_worker_url
+from .http_connect import HttpConnectConfig, validate_bridge_port
+from .http_connect_bridge import HttpConnectBridge
 from .decisions import Decisions
 from . import runtime as rt
 from .runtime import EventLog, STATS, NODES, log, DOMAINS, VERSION
@@ -45,6 +47,7 @@ def parse_args(argv):
     parser.add_argument("--token", help="TOKEN (секрет Worker'а)")
     parser.add_argument("--listen", default="127.0.0.1:1080", help="адрес SOCKS5 (по умолчанию 127.0.0.1:1080)")
     parser.add_argument("--pac-port", type=int, default=8089, help="порт PAC-сервера, 0 — выключить; в PAC только googlevideo через SOCKS5")
+    parser.add_argument("--http-connect-port", type=int, default=0, help="порт локального HTTP CONNECT-моста (loopback), 0 — выключить (0)")
     parser.add_argument("--direct-timeout", type=float, default=3.0, help="сколько секунд ждать ответ узла напрямую, прежде чем уйти на Worker (3)")
     parser.add_argument("--ttl", type=int, default=600, help="сколько секунд помнить решение по узлу (600)")
     parser.add_argument("--force-file", default=os.path.join(here, "gv-bad.txt"), help="файл с узлами, которые всегда идут через Worker (gv-bad.txt)")
@@ -78,6 +81,8 @@ def build_cfg(args):
     if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или yt-ws-client.json)")
     if not 1 <= args.pac_port <= 65535 and args.pac_port != 0:
         raise ConfigurationError("порт --pac-port должен быть 0 или находиться в диапазоне 1-65535")
+    if not 1 <= args.http_connect_port <= 65535 and args.http_connect_port != 0:
+        raise ConfigurationError("порт --http-connect-port должен быть 0 или находиться в диапазоне 1-65535")
     if args.ttl < 0:
         raise ConfigurationError("--ttl не может быть отрицательным")
     if args.direct_timeout <= 0:
@@ -97,6 +102,7 @@ def build_cfg(args):
     except ValueError: raise ConfigurationError("--listen должен быть IPv4/IPv6 loopback-адресом")
     if not 0 <= cfg.listen_port <= 65535: raise ConfigurationError("порт --listen должен находиться в диапазоне 0-65535")
     cfg.pac_port, cfg.ttl, cfg.log_conns = args.pac_port, args.ttl, args.log_conns
+    cfg.http_connect_port = validate_bridge_port(args.http_connect_port)
     if args.log_max_mb <= 0:
         raise ConfigurationError("--log-max-mb должен быть больше нуля")
     elog = EventLog(args.log_file, args.log_json, args.log_max_mb) if not args.check and not args.no_log and args.log_file else EventLog(None)
@@ -121,6 +127,22 @@ async def amain(args):
         pac = make_pac(cfg.domains, cfg.listen_host, cfg.listen_port)
         pac_server = await asyncio.start_server(lambda reader, writer: handle_pac(pac, reader, writer), cfg.listen_host, cfg.pac_port)
         servers.append(pac_server); log("PAC-скрипт: http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port))
+    bridge = None
+    if cfg.http_connect_port:
+        # Listen on the host that actually accepted --listen, and use the bound
+        # SOCKS5 port (ephemeral when --listen 0 was given), not the requested one.
+        bridge = HttpConnectBridge(HttpConnectConfig(
+            listen_host=cfg.listen_host, listen_port=cfg.http_connect_port,
+            socks_host=cfg.listen_host, socks_port=cfg.listen_port))
+        try:
+            await bridge.start()
+        except OSError as error:
+            # A port conflict (or a failed bind) must not leave SOCKS5/PAC half-started.
+            for listener in servers: listener.close()
+            raise ConfigurationError("не удалось открыть HTTP CONNECT-мост на %s:%d: %s" %
+                                     (cfg.listen_host, cfg.http_connect_port, error))
+        servers.append(bridge)
+        log("HTTP CONNECT-мост слушает http://%s:%d (только CONNECT, через SOCKS5)" % (cfg.listen_host, bridge.port))
     log("Остановить: Ctrl+C. Проверка цепочки: --check")
     if elog and elog.logger:
         log("Журнал переключений: " + os.path.abspath(elog.path))
@@ -142,7 +164,11 @@ async def amain(args):
         if elog: elog.simple("STOP", stats=json.dumps(STATS, ensure_ascii=False), nodes=len(NODES), worker_nodes=sum(1 for host in NODES if cfg.dec.get(host) == "worker"))
         health_task.cancel()
         if dash_task: dash_task.cancel()
-        for listener in servers: listener.close()
+        for listener in servers:
+            # The bridge exposes an async close(); asyncio servers close synchronously.
+            if isinstance(listener, HttpConnectBridge): await listener.close()
+            else: listener.close()
+        await asyncio.gather(*([health_task, dash_task] if dash_task else [health_task]), return_exceptions=True)
     return 0
 
 def main():

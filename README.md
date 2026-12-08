@@ -23,6 +23,11 @@ DNS-адресов `googlevideo.com` и поддоменов на порту 443
 - При использовании браузера настройте PAC `http://127.0.0.1:8089/proxy.pac`.
   Если задать браузеру SOCKS напрямую, браузерный трафик также пойдёт по SOCKS
   policy. Для Chromium отключите QUIC, если нужен чистый TCP-тест.
+- HTTP CONNECT-мост для приложений, которые умеют только HTTP-прокси, по
+  умолчанию выключен (`--http-connect-port 0`). При включении он слушает только
+  loopback на адресе `--listen`; каждый `CONNECT host:port` открывает TCP к
+  локальному SOCKS5 и передаётся в существующую маршрутизацию. Direct fallback и
+  собственных правил маршрутизации у моста нет.
 
 ## Запуск
 Подставьте URL своего Worker и токен (не помещайте реальные секреты в логи,
@@ -38,6 +43,17 @@ python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_
 python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --pac-port 0
 ```
 
+HTTP CONNECT-мост на порту `18080` (приложения используют его как HTTP-прокси):
+
+```bat
+python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --http-connect-port 18080
+```
+
+Мост принимает только `CONNECT host:port` (`HTTP/1.0`/`HTTP/1.1`), обычные HTTP
+запросы получают `405 Method Not Allowed`, ошибки upstream — `502`/`403`/`504`.
+Диапазон портов `1..65535`; `0` выключает listener. Мост не ограничивает
+назначение портом 443: допустимость решает SOCKS5/Worker-политика.
+
 Проверка Worker/TLS-туннеля и справка:
 
 ```bat
@@ -50,9 +66,13 @@ python yt-ws-client.py --help
 ```json
 {
   "worker": "https://NAME.SUBDOMAIN.workers.dev",
-  "token": "YOUR_TOKEN"
+  "token": "YOUR_TOKEN",
+  "http_connect_port": 18080
 }
 ```
+
+`http_connect_port` соответствует `--http-connect-port`; значение по умолчанию
+`0` — мост выключен. `--check` не запускает ни один listener, включая мост.
 
 Клиентский listener `--listen` принимает только loopback IPv4/IPv6. Worker URL
 должен быть HTTPS; TLS-сертификаты проверяются стандартным SSL-контекстом.
@@ -118,7 +138,8 @@ node --check yt-proxy-worker.js
 компиляцию модулей и тесты. Полная исходная версия до декомпозиции доступна в
 Git как `git show HEAD:yt-ws-client.py`.
 
-HTTP CONNECT listener в текущей версии не реализован.
+HTTP CONNECT-мост реализован в `ytws_client/http_connect.py` (разбор запроса и
+SOCKS5-клиент) и `ytws_client/http_connect_bridge.py` (listener и relay).
 
 Для сборки необязательного EXE установите PyInstaller и выполните
 `pyinstaller --onefile yt-ws-client.py`.

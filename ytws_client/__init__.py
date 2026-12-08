@@ -15,6 +15,13 @@ from .dashboard import (
     handle_dashboard_key, dashboard,
 )
 from .diagnostics import http_get, tls_probe, direct_probe, run_check, worker_health
+from .http_connect import (
+    MAX_HEADER_BYTES, HttpConnectConfig, ProxyRequestError, Socks5ConnectError, parse_authority,
+    parse_http_connect_request, read_connect_request, is_loopback_bind,
+    normalize_host, validate_bridge_port, http_error_bytes, connect_established_bytes,
+    encode_socks_address, socks5_connect, send_http_error,
+)
+from .http_connect_bridge import HttpConnectBridge, connect_failure, relay_http_connect
 from .cli import handle_pac, parse_args, build_cfg, amain, main
 from .runtime import EventLog, err_text, emit, conn_end, resolve_ips, node, log, vlog
 from .runtime import STATS, EVENTS, NODES, HOST_RE, DOMAINS, VERSION, event_log

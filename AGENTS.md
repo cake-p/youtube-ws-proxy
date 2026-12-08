@@ -163,12 +163,13 @@ and restart with a new one.
 
 ## Roadmap
 
-HTTP CONNECT bridge to the local SOCKS5 (not implemented). Separate loopback
-listener, off by default, configurable port. Takes `CONNECT host:port`, opens
-SOCKS5 CONNECT to the existing server and relays both ways. Handle HTTP and
-SOCKS5 errors, cancellation, closing both streams, IPv4/IPv6. Plain HTTP
-requests (non-CONNECT) are out of scope. Check what `handle_socks` already
-covers before adding code. Needs CLI + JSON config, README and tests.
+HTTP CONNECT bridge to the local SOCKS5 (implemented). Separate loopback
+listener, off by default, configurable via `--http-connect-port` (JSON key
+`http_connect_port`, `0` disables it). Takes `CONNECT host:port`, opens SOCKS5
+CONNECT to the existing server and relays both ways. Handles HTTP and SOCKS5
+errors, cancellation, closing both streams, IPv4/IPv6. Plain HTTP requests
+(non-CONNECT) are rejected. Destination routing stays in `handle_socks`. See
+`ytws_client/http_connect.py` and `ytws_client/http_connect_bridge.py`.
 
 ## Language
 
