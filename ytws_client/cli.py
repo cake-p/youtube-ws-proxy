@@ -16,7 +16,7 @@ from . import runtime as rt
 from .runtime import EventLog, STATS, NODES, log, DOMAINS, VERSION
 from .proxy import handle_socks
 from .routing import make_pac
-from .dashboard import dashboard, render_dashboard, update_speeds
+from .dashboard import dashboard, render_dashboard, update_speeds, bridge_line
 from .diagnostics import run_check, worker_health
 
 
@@ -65,6 +65,8 @@ def parse_args(argv):
     parser.add_argument("--no-dashboard", action="store_true", help="не рисовать живую таблицу узлов")
     parser.add_argument("--no-color", action="store_true", help="таблица без цветов")
     parser.add_argument("--dash-interval", type=float, default=2.0, help="период обновления таблицы, с (2)")
+    parser.add_argument("--events-filter", choices=("all", "gv"), default="all",
+                        help="какие события показывать в таблице: all — все, gv — только PAC, googlevideo и YouTube (all)")
     parser.add_argument("--keep", type=int, default=180, help="сколько секунд показывать узел без соединений (180)")
     parser.add_argument("--status", type=int, default=0, help="без таблицы: печатать текстовый снимок узлов каждые N секунд")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -87,6 +89,9 @@ def build_cfg(args):
         raise ConfigurationError("--ttl не может быть отрицательным")
     if args.direct_timeout <= 0:
         raise ConfigurationError("--direct-timeout должен быть больше нуля")
+    if args.events_filter not in rt.EVENT_SCOPES:
+        raise ConfigurationError("--events-filter должен быть all или gv")
+    rt.set_events_scope(args.events_filter)
     worker_host, worker_port = validate_worker_url(args.worker)
     cfg = Cfg(); cfg.w_ssl = ssl.create_default_context(); cfg.w_host = worker_host; cfg.w_port = worker_port
     cfg.token, cfg.connect_ip, cfg.fallback = args.token, args.connect_ip, not args.no_fallback
@@ -107,7 +112,8 @@ def build_cfg(args):
         raise ConfigurationError("--log-max-mb должен быть больше нуля")
     elog = EventLog(args.log_file, args.log_json, args.log_max_mb) if not args.check and not args.no_log and args.log_file else EventLog(None)
     rt.set_event_log(elog)
-    cfg.worker_state, cfg.dash_keep = "проверяю…", args.keep
+    cfg.worker_state, cfg.dash_keep, cfg.events_filter = "проверяю…", args.keep, args.events_filter
+    cfg.http_bridge = None
     cfg.dash_interval = max(0.5, args.dash_interval)
     return cfg
 
@@ -142,6 +148,7 @@ async def amain(args):
             raise ConfigurationError("не удалось открыть HTTP CONNECT-мост на %s:%d: %s" %
                                      (cfg.listen_host, cfg.http_connect_port, error))
         servers.append(bridge)
+        cfg.http_bridge = bridge
         log("HTTP CONNECT-мост слушает http://%s:%d (только CONNECT, через SOCKS5)" % (cfg.listen_host, bridge.port))
     log("Остановить: Ctrl+C. Проверка цепочки: --check")
     if elog and elog.logger:
@@ -157,7 +164,10 @@ async def amain(args):
         while True:
             await asyncio.sleep(tick)
             if not rt.DASH and args.status:
-                update_speeds(time.monotonic()); print("\n".join(render_dashboard(cfg, False)), flush=True)
+                update_speeds(time.monotonic())
+                # The bridge line is not part of render_dashboard(): it carries live
+                # counters, so the plain status mode prints it ahead of the table.
+                print("\n".join([bridge_line(cfg, False)] + render_dashboard(cfg, False)), flush=True)
             elif not rt.DASH and rt.VERBOSE: log("статистика:", STATS)
     finally:
         elog = rt.event_log()

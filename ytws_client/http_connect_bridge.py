@@ -6,6 +6,7 @@
 # destination itself and never falls back to a direct connection.
 
 import asyncio
+import time
 
 from .config import ConfigurationError
 from .http_connect import (
@@ -28,20 +29,31 @@ def connect_failure(error):
 
 
 async def relay_http_connect(client_reader, client_writer, socks_reader, socks_writer):
-    """Relay the tunnel both ways; each direction finishes independently."""
+    """Relay the tunnel both ways; each direction finishes independently.
+
+    Bytes are not added to the global SOCKS traffic totals: the same stream is
+    already counted once by handle_socks, so counting it here would double it.
+    """
     await run_pair(
-        pump_tcp_to_tcp(client_reader, socks_writer, "up"),
-        pump_tcp_to_tcp(socks_reader, client_writer, "down"),
+        pump_tcp_to_tcp(client_reader, socks_writer, "bridge_up"),
+        pump_tcp_to_tcp(socks_reader, client_writer, "bridge_down"),
     )
 
 
 class HttpConnectBridge:
     """Loopback HTTP CONNECT listener forwarding every request to local SOCKS5."""
 
+    # Last established tunnel (host, port, monotonic start), shown in the dashboard.
+    last_tunnel = None
+
     def __init__(self, config):
         self.config = config
         self.server = None
         self.port = 0
+        self.conns = 0
+        self.active = 0
+        self.rejected = 0
+        self.last_tunnel = None
 
     async def start(self):
         config = self.config
@@ -74,6 +86,8 @@ class HttpConnectBridge:
             await server.wait_closed()
 
     async def handle_client(self, client_reader, client_writer):
+        self.conns += 1
+        started = time.monotonic()
         socks_writer = None
         established = False
         try:
@@ -90,10 +104,16 @@ class HttpConnectBridge:
             client_writer.write(connect_established_bytes())
             await client_writer.drain()
             established = True
+            self.active += 1
+            self.last_tunnel = (host, port, time.monotonic())
             vlog("HTTP CONNECT %s:%d через SOCKS5 установлен" % (host, port))
-            await relay_http_connect(client_reader, client_writer, socks_reader, socks_writer)
+            try:
+                await relay_http_connect(client_reader, client_writer, socks_reader, socks_writer)
+            finally:
+                self.active -= 1
         except ProxyRequestError as error:
             # A real error: log it briefly, use -v for details.
+            self.rejected += 1
             log("HTTP CONNECT-мост отклонил запрос: %s" % error)
             await send_http_error(client_writer, error)
         except asyncio.CancelledError:
@@ -108,3 +128,6 @@ class HttpConnectBridge:
                 await close_writer(socks_writer)
             finally:
                 await close_writer(client_writer)
+        if established:
+            # One summary line per closed tunnel, the same way SOCKS5 events read.
+            vlog("HTTP CONNECT %s:%d закрыт через %.1f с" % (host, port, time.monotonic() - started))

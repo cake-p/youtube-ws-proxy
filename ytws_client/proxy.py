@@ -89,7 +89,7 @@ async def pump_tcp_to_ws(reader, ws, nd, cx):
         data = await reader.read(65536)
         if not data: return
         now = time.monotonic()
-        STATS["up"] += len(data); nd["up"] += len(data)
+        STATS["up"] += len(data); STATS["worker_up"] += len(data); nd["up"] += len(data)
         nd["last_up"] = nd["last"] = now
         client_chunk(cx, len(data), now)
         await ws.send(data)
@@ -100,7 +100,7 @@ async def pump_ws_to_tcp(ws, writer, nd, cx):
         if data is None:
             write_eof(writer); return
         now = time.monotonic()
-        STATS["down"] += len(data); nd["down"] += len(data)
+        STATS["down"] += len(data); STATS["worker_down"] += len(data); nd["down"] += len(data)
         nd["last_down"] = nd["last"] = now
         server_chunk(nd, cx, "worker", len(data), now)
         writer.write(data); await writer.drain()
@@ -186,7 +186,7 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
             try: data = await reader.read(65536)
             except (ConnectionError, OSError): return "client_error"
             if not data: return "client_eof"
-            now = time.monotonic(); STATS["up"] += len(data); nd["up"] += len(data)
+            now = time.monotonic(); STATS["up"] += len(data); STATS["direct_up"] += len(data); nd["up"] += len(data)
             nd["last_up"] = nd["last"] = now; client_chunk(cx, len(data), now)
             if not first_down.is_set():
                 if len(buffered) + len(data) <= REPLAY_MAX: buffered.extend(data)
@@ -200,7 +200,7 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
         while True:
             data = await rr.read(65536)
             if not data: return "remote_eof"
-            now = time.monotonic(); STATS["down"] += len(data); nd["down"] += len(data)
+            now = time.monotonic(); STATS["down"] += len(data); STATS["direct_down"] += len(data); nd["down"] += len(data)
             nd["last_down"] = nd["last"] = now
             if not first_down.is_set(): nd["path"] = "direct"
             server_chunk(nd, cx, "direct", len(data), now); first_down.set()

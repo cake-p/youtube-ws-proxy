@@ -12,10 +12,14 @@ import time
 
 
 HOST_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googlevideo\.com", re.I)
-STATS = {"direct": 0, "switched": 0, "worker": 0, "failed": 0, "stalls": 0, "up": 0, "down": 0, "active": 0}
+STATS = {"direct": 0, "switched": 0, "worker": 0, "failed": 0, "stalls": 0, "up": 0, "down": 0, "active": 0,
+         "direct_up": 0, "direct_down": 0, "worker_up": 0, "worker_down": 0,
+         "bridge_up": 0, "bridge_down": 0}
 VERBOSE = False
 DASH = False
 EVENTS = collections.deque(maxlen=10)
+EVENT_SCOPES = ("all", "gv")
+EVENTS_SCOPE = "all"
 NODES = {}
 DOMAINS = ["googlevideo.com"]
 # Version is shared with the WebSocket handshake implementation.
@@ -35,10 +39,28 @@ def set_event_log(value):
     global ELOG
     ELOG = value
 
+def set_events_scope(value):
+    global EVENTS_SCOPE
+    if value not in EVENT_SCOPES:
+        raise ValueError("unknown events scope: %r" % (value,))
+    EVENTS_SCOPE = value
+
+def is_console_event(message):
+    """Return True when an event belongs to the selected console scope.
+
+    The 'gv' scope keeps only PAC, googlevideo and YouTube events; the log file
+    is never filtered.
+    """
+    if EVENTS_SCOPE == "all":
+        return True
+    lowered = message.lower()
+    return any(token in lowered for token in ("googlevideo", "youtube", "proxy.pac", "pac-", "pac_"))
+
 def log(*parts):
     message = " ".join(str(part) for part in parts)
     if DASH:
-        EVENTS.append("%s %s" % (time.strftime("%H:%M:%S"), message))
+        if is_console_event(message):
+            EVENTS.append("%s %s" % (time.strftime("%H:%M:%S"), message))
     else:
         print(time.strftime("%H:%M:%S"), message, flush=True)
 

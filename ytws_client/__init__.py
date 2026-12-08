@@ -12,7 +12,7 @@ from .proxy import (
 )
 from .dashboard import (
     render_dashboard, update_speeds, direct_ping, ping_node,
-    handle_dashboard_key, dashboard,
+    handle_dashboard_key, dashboard, bridge_line,
 )
 from .diagnostics import http_get, tls_probe, direct_probe, run_check, worker_health
 from .http_connect import (
@@ -26,6 +26,7 @@ from .cli import handle_pac, parse_args, build_cfg, amain, main
 from .runtime import EventLog, err_text, emit, conn_end, resolve_ips, node, log, vlog
 from .runtime import STATS, EVENTS, NODES, HOST_RE, DOMAINS, VERSION, event_log
 from .runtime import _bg, new_node_stats, set_verbose, set_dashboard, set_event_log
+from .runtime import EVENT_SCOPES, EVENTS_SCOPE, set_events_scope, is_console_event
 from .worker_ws import GUID, _mask
 from .websocket import WebSocket as LegacyWebSocket, _mask as legacy_mask
 from .dashboard import SELECTED_HOST, DASH_HOSTS, KEY_QUEUE, KEY_READER_STARTED
@@ -38,7 +39,7 @@ def matches(cfg, host):
     return any(normalized == domain or normalized.endswith("." + domain) for domain in cfg.domains)
 
 def __getattr__(name):
-    if name in ("ELOG", "DASH", "VERBOSE"):
+    if name in ("ELOG", "DASH", "VERBOSE", "EVENTS_SCOPE"):
         return getattr(_runtime, name)
     if name in ("SELECTED_HOST", "DASH_HOSTS", "KEY_QUEUE", "KEY_READER_STARTED"):
         return getattr(_dashboard, name)
@@ -46,6 +47,6 @@ def __getattr__(name):
 
 
 __all__ = [name for name in globals() if not name.startswith("_")]
-__all__ += ["ELOG", "DASH", "VERBOSE"]
+__all__ += ["ELOG", "DASH", "VERBOSE", "EVENTS_SCOPE"]
 __all__ += ["SELECTED_HOST", "DASH_HOSTS", "KEY_QUEUE", "KEY_READER_STARTED"]
 __all__ += ["_mask", "_bg", "new_node_stats", "set_verbose", "set_dashboard", "set_event_log", "LegacyWebSocket", "legacy_mask"] 

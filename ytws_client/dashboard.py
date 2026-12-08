@@ -60,11 +60,20 @@ def render_dashboard(cfg, color=True, now=None):
     DASH_HOSTS = [row[3] for row in rows]
     if SELECTED_HOST not in DASH_HOSTS: SELECTED_HOST = DASH_HOSTS[0] if DASH_HOSTS else None
     active = sum(stats["active"] for stats in NODES.values())
-    lines = [C("1", "yt-ws-client | SOCKS5 %s:%d | PAC http://%s:%d/proxy.pac | Worker %s" %
-               (cfg.listen_host, cfg.listen_port, cfg.listen_host, cfg.pac_port, cfg.w_host)),
-             "Worker: " + C("32" if cfg.worker_state.startswith("OK") else "31;1", cfg.worker_state),
-             "узлов в таблице: %d | соединений: %d | прямо: %d | через Worker: %d | переключений: %d | обрезаний: %d | сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" %
-             (len(rows), active, STATS["direct"], STATS["worker"], STATS["switched"], STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0), "",
+    bridge = getattr(cfg, "http_bridge", None)
+    bridge_port = bridge.port if bridge is not None else cfg.http_connect_port
+    header = "yt-ws-client | SOCKS5 %s:%d | PAC %s | HTTP-мост %s | Worker %s" % (
+        cfg.listen_host, cfg.listen_port,
+        ("http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port)) if cfg.pac_port else "выкл",
+        ("http://%s:%d" % (cfg.listen_host, bridge_port)) if cfg.http_connect_port else "выкл",
+        cfg.w_host)
+    lines = [C("1", header),
+             "Worker: " + C("32" if cfg.worker_state.startswith("OK") else "31;1", cfg.worker_state), bridge_line(cfg)] + [
+             "Узлов в таблице: %d | Соединений: %d | Прямо: %d | Через Worker: %d | Переключений: %d | Обрезаний: %d | Сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" %
+             (len(rows), active, STATS["direct"], STATS["worker"], STATS["switched"], STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0),
+             "Трафик: прямо ↓ %.1f МБ  ↑ %.1f МБ | Worker ↓ %.1f МБ  ↑ %.1f МБ" %
+             (STATS["direct_down"] / 1048576.0, STATS["direct_up"] / 1048576.0,
+              STATS["worker_down"] / 1048576.0, STATS["worker_up"] / 1048576.0), "",
              "Узел".ljust(30) + "Путь".ljust(8) + "Ping".rjust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8) + "↑КБ".rjust(8) + "TTFB".rjust(8) + "Сбои".rjust(6) + "  Состояние"]
     if not rows: lines.append(C("90", "Пока нет соединений с googlevideo. Запусти видео на YouTube."))
     for active_count, speed, _, host, stats, path, state, color_code in rows:
@@ -76,8 +85,27 @@ def render_dashboard(cfg, color=True, now=None):
         if host == SELECTED_HOST: line = C("7", line)
         lines.append(line + C(color_code, state))
     lines.extend(["", C("90", "↑/↓ выбрать | D — direct | W — Worker | A — автомат | P — обновить прямой TCP ping | -- = ещё не измерялся | Ctrl+C — выход")])
-    if EVENTS: lines.extend(["", "Последние события:"] + ["  " + event for event in EVENTS])
+    if EVENTS: lines.extend(["", "Последние события (%s):" % events_scope_label()] + ["  " + event for event in EVENTS])
     return lines
+
+def events_scope_label():
+    return "только PAC и YouTube" if rt.EVENTS_SCOPE != "all" else "все"
+
+def bridge_line(cfg, color=True):
+    """One header line for the HTTP CONNECT bridge, or its disabled state."""
+    def C(code, text): return ("\x1b[%sm%s\x1b[0m" % (code, text)) if color else text
+    if not cfg.http_connect_port:
+        return C("90", "HTTP CONNECT-мост: выкл")
+    bridge = getattr(cfg, "http_bridge", None)
+    if bridge is None:
+        return "HTTP CONNECT-мост: слушает %s:%d" % (cfg.listen_host, cfg.http_connect_port)
+    port = bridge.port or cfg.http_connect_port
+    last = bridge.last_tunnel
+    when = "—" if last is None else "%d с назад" % max(0, int(time.monotonic() - last[2]))
+    return ("HTTP CONNECT-мост: %s:%d | соединений %d | активных %d | отклонено %d | последнее: %s | %s | ↓ %.1f МБ  ↑ %.1f МБ" %
+            (cfg.listen_host, port, bridge.conns, bridge.active, bridge.rejected,
+             "%s:%d" % (last[0], last[1]) if last else "—", when,
+             STATS["bridge_down"] / 1048576.0, STATS["bridge_up"] / 1048576.0))
 
 async def direct_ping(host, timeout=6):
     started = time.monotonic(); writer = None
