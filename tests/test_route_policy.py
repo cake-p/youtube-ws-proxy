@@ -64,6 +64,20 @@ class RoutePolicyTests(unittest.TestCase):
         self.assertEqual(client.select_socks_route("example.org", 443, 3), "worker")
 
 class WorkerRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_timeout_logs_exception_type(self):
+        cfg = object()
+        nd = {"fails": 0}
+        with patch("ytws_client.proxy.open_ws", new=AsyncMock(side_effect=TimeoutError)), \
+                patch("ytws_client.proxy.STATS", {"failed": 0}), \
+                patch("ytws_client.proxy.node", return_value=nd), \
+                patch("ytws_client.proxy.emit"), \
+                patch("ytws_client.proxy.log") as log:
+            result = await client.try_open_ws(cfg, "timeout.example")
+
+        self.assertIsNone(result)
+        self.assertIn("TimeoutError", log.call_args.args[0])
+        self.assertEqual(nd["fails"], 1)
+
     async def test_worker_url_includes_exact_destination_port(self):
         cfg = type("Cfg", (), {
             "token": "TEST_TOKEN", "w_host": "worker.example", "w_port": 443,

@@ -64,6 +64,17 @@ python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token Y
 python youtube-ws-proxy.py --help
 ```
 
+Для отдельной проверки `/diag` можно вызвать Worker без запуска прокси:
+
+```bat
+curl.exe "https://NAME.SUBDOMAIN.workers.dev/diag?__k=YOUR_TOKEN"
+```
+
+Ожидается HTTP `200` и JSON с состоянием Worker. HTTP `403` означает неверный
+токен в клиенте или отсутствующее совпадение с secret `TOKEN` Worker; HTTP `500`
+обычно означает, что secret `TOKEN` не задан в Worker. Не используйте реальный
+токен в документации, командах и журналах.
+
 Настройки удобно хранить в `youtube-ws-proxy.toml`:
 
 ```toml

@@ -2,50 +2,50 @@
 Known issues, legacy and audit status. Keep entries short. If the repository is
 public, do not include exploit-level detail here.
 
-Audit run on 2026-12-08. No application code changed during this audit.
+Audit updated on 2026-12-09.
+
+## Resolved findings
+- **Manual Google Video routes.** `Decisions.__init__`
+   (`ytws_client/decisions.py`) initializes `manual` as `{}` and the real-class
+   regression tests cover direct, Worker and automatic route choices.
+
+- **Diagnostic curl check.** README documents a safe `/diag` request using
+  `curl.exe` and a placeholder token.
 
 ## Open findings
-1. **P0 — manual Google Video routes fixed.** `Decisions.__init__`
-   (`ytws_client/decisions.py`) initializes `manual` as a set, while `set()` and
-   `set_auto()` previously used it as a dict. It now initializes `manual` as
-   `{}` and has a real-class regression test for direct, Worker and automatic
-   route choices.
-2. **Userscript token exposure.** `window.gvCf.cfg` exposes the whole `CFG`,
+1. **Userscript token exposure.** `window.gvCf.cfg` exposes the whole `CFG`,
    including `TOKEN`. The token is also included in Worker query parameters.
    Treat the userscript token as visible to page scripts and avoid reusing a
    credential whose exposure would grant broader access.
-3. **Userscript XHR has no route fallback or outcome accounting.** It registers
+2. **Userscript XHR has no route fallback or outcome accounting.** It registers
    `loadend` only; network `error`, `timeout` and `abort` are not distinguished,
    and a stalled direct XHR is not replayed through the Worker. (`gv-cf.user.js`)
-4. **Userscript fetch wrapper's fallback is ineffective.** A synchronous
+3. **Userscript fetch wrapper's fallback is ineffective.** A synchronous
    `try/catch` surrounds the call to async `gvFetch`; errors become rejected
    promises and bypass that catch. (`gv-cf.user.js`)
-5. **Worker TCP relay has no explicit backpressure** when forwarding `socket`
+4. **Worker TCP relay has no explicit backpressure** when forwarding `socket`
    reads with `server.send`; a slow WebSocket consumer may accumulate queued
    data. Worker token comparison uses ordinary string equality, and the token is
    accepted in the URL query. (`yt-proxy-worker.js`)
-6. **`/diag` HTTP handling is intentionally minimal, but brittle.**
+5. **`/diag` HTTP handling is intentionally minimal, but brittle.**
    `diagnostics.http_get` reads the response body without decoding chunked
    transfer encoding; callers detect status by substring and parse JSON with a
    greedy regex. Malformed or differently framed responses can be misread.
-7. **Worker-open errors can be blank in console output.** `try_open_ws` logs the
-   exception with `%s`; `TimeoutError.__str__()` is empty. Use `err_text(error)`
-   in the console message as well as the event field.
-8. **Diagnostic advice references a missing curl check.** `diagnostics.run_check`
-   tells users to see the curl check, but README has no such instruction. Remove
-   the claim or add the documented procedure.
-9. **Node stats are never pruned.** `runtime.NODES` retains hosts for the
+6. **Node stats are never pruned.** `runtime.NODES` retains hosts for the
    process lifetime. Dashboard ping timing includes DNS resolution because it
    measures `open_connection(host, 443)` end-to-end.
-10. **Coverage gaps:** no automated Worker/userscript tests; no direct tests for
+7. **Coverage gaps:** no automated Worker/userscript tests; no direct tests for
     SOCKS `--listen` default/rejection, `/diag` parsing, or stale-node cleanup.
     The Worker and userscript checks below are syntax-only, not runtime tests.
 
 ## Latest verification
+- Audit run on 2026-12-09. Documentation, local ignored configuration and
+  Worker timeout logging checked.
 - `python -m compileall -q ytws_client`, `python -m py_compile youtube-ws-proxy.py`,
   `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
-  120 tests. Configuration tests cover TOML loading and malformed TOML reporting.
+  121 tests. The suite passes after restoring the default `http_connect_port = 0`
+  and placeholder credentials in local ignored TOML configuration.
 - Network tests use ephemeral loopback ports instead of fixed application defaults
   (`1080`, `8089`, `18080`), so an already-running local proxy should not block
   the suite.

@@ -53,7 +53,7 @@ async def try_open_ws(cfg, host, port=443, ip=None):
     except Exception as error:
         STATS["failed"] += 1
         node(host)["fails"] += 1
-        log("Worker недоступен для %s:%d: %s" % (host, port, error))
+        log("Worker недоступен для %s:%d: %s" % (host, port, err_text(error)))
         emit(cfg, "WORKER_REJECTED", host, nd=node(host), port=port, error=err_text(error))
         return None
 
