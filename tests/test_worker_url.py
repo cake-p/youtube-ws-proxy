@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 class WorkerUrlValidationTests(unittest.TestCase):
     def test_rebranded_default_paths(self):
         args = client.parse_args([])
-        self.assertTrue(args.config.endswith("youtube-ws-proxy.json"))
+        self.assertTrue(args.config.endswith("youtube-ws-proxy.toml"))
         self.assertTrue(args.log_file.endswith("youtube-ws-proxy.log"))
 
     def test_https_url_with_default_port(self):

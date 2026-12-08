@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -83,10 +82,10 @@ class EventsFilterConfigTests(unittest.TestCase):
         self.assertEqual(cfg.events_filter, "gv")
         self.assertEqual(client.runtime.EVENTS_SCOPE, "gv")
 
-    def test_json_key_is_recognized(self):
+    def test_toml_key_is_recognized(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config.json"
-            path.write_text(json.dumps({"events_filter": "gv"}), encoding="utf-8")
+            path = Path(folder) / "config.toml"
+            path.write_text('events_filter = "gv"\n', encoding="utf-8")
             cfg = self.build(config=str(path))
         self.assertEqual(cfg.events_filter, "gv")
         self.assertEqual(client.runtime.EVENTS_SCOPE, "gv")
@@ -186,11 +185,14 @@ class BridgeStatusTests(unittest.IsolatedAsyncioTestCase):
                                         handshake_timeout=1.0, header_timeout=1.0)
 
     async def reserved_port(self):
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        return port
+        for _ in range(20):
+            probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+            port = probe.sockets[0].getsockname()[1]
+            probe.close()
+            await probe.wait_closed()
+            if port not in (1080, 8089, 18080):
+                return port
+        self.fail("could not reserve a non-default loopback port")
 
     async def test_counters_and_last_tunnel_are_recorded(self):
         socks = await asyncio.start_server(self.fake_socks, "127.0.0.1", 0)
@@ -241,9 +243,9 @@ class BridgeStatusTests(unittest.IsolatedAsyncioTestCase):
         cfg.http_bridge = type("Bridge", (), {"conns": 3, "active": 1, "rejected": 2, "port": 18080,
                                                 "last_tunnel": ("a.example", 443, 0.0)})()
         line = client.bridge_line(cfg, color=False)
-        self.assertIn("соединений 3", line)
-        self.assertIn("активных 1", line)
-        self.assertIn("отклонено 2", line)
+        self.assertIn("Соединений 3", line)
+        self.assertIn("Активных 1", line)
+        self.assertIn("Отклонено 2", line)
         self.assertIn("a.example:443", line)
 
     async def test_dashboard_header_lists_every_listener(self):
@@ -257,7 +259,7 @@ class BridgeStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("proxy.pac", lines[0])
         self.assertIn("18080", lines[0])
         self.assertIn("HTTP CONNECT-мост", lines[2])
-        self.assertTrue(any(line.startswith("трафик: прямо") for line in lines))
+        self.assertTrue(any(line.startswith("Трафик: прямой") for line in lines))
 
     async def fake_socks(self, reader, writer):
         try:

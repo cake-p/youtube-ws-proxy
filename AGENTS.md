@@ -25,7 +25,7 @@ Read this first. Open only the files the task needs.
 | Path | Role |
 |---|---|
 | `youtube-ws-proxy.py` | Primary launcher (`from ytws_client import *`) |
-| `ytws_client/cli.py` | Args, JSON config, `build_cfg`, PAC server, `amain` |
+| `ytws_client/cli.py` | Args, TOML config, `build_cfg`, PAC server, `amain` |
 | `ytws_client/config.py` | `Cfg`, `ConfigurationError`, `validate_worker_url` |
 | `ytws_client/routing.py` | Pure: `matches_googlevideo`, `select_socks_route`, `make_pac` |
 | `ytws_client/proxy.py` | SOCKS5 parsing, `handle_socks`, `handle_gv`, `race_direct`, `via_worker`, `run_pair`, pumps |
@@ -80,7 +80,7 @@ python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token T
 - Do not swallow exceptions in network paths. `run_pair` logs unexpected
   errors; ordinary disconnects only with `-v`. `EventLog.event` is the one
   intentional exception.
-- A new CLI argument must also work from `youtube-ws-proxy.json` (keys: `-` -> `_`
+- A new CLI argument must also work from `youtube-ws-proxy.toml` (keys: `-` -> `_`
   via `set_defaults`), be documented in `README.md` and covered by a test.
 
 ## Invariants (do not break)
@@ -152,7 +152,7 @@ Ask first:
 
 Never:
 - put a real token in files, commands, logs, tests or comments;
-- publish `youtube-ws-proxy.json`, `gv-bad.txt`, `*.log` or remove them from
+- publish `youtube-ws-proxy.toml`, `gv-bad.txt`, `*.log` or remove them from
   `.gitignore`; do not paste `gv-bad.txt` into docs;
 - allow an HTTP Worker URL, disable certificate checks or bind `--listen`
   to a non-loopback address;
@@ -164,7 +164,7 @@ and restart with a new one.
 ## Roadmap
 
 HTTP CONNECT bridge to the local SOCKS5 (implemented). Separate loopback
-listener, off by default, configurable via `--http-connect-port` (JSON key
+listener, off by default, configurable via `--http-connect-port` (TOML key
 `http_connect_port`, `0` disables it). Takes `CONNECT host:port`, opens SOCKS5
 CONNECT to the existing server and relays both ways. Handles HTTP and SOCKS5
 errors, cancellation, closing both streams, IPv4/IPv6. Plain HTTP requests

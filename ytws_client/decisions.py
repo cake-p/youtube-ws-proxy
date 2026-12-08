@@ -10,7 +10,7 @@ class Decisions:
     # Manual choices outrank force-file and TTL decisions.
     def __init__(self, ttl, force_file):
         self.ttl, self.force_file = ttl, force_file
-        self.d, self.manual, self.forced = {}, set(), set()
+        self.d, self.manual, self.forced = {}, {}, set()
         self._mt = None
 
     def _reload(self):

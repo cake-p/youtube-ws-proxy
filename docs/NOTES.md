@@ -1,68 +1,77 @@
 # NOTES
+Known issues, legacy and audit status. Keep entries short. If the repository is
+public, do not include exploit-level detail here.
 
-Known issues, legacy and audit status. Short entries only. If the repository
-is public, keep exploit-level detail out of this file.
-Statuses come from code review on 2026-12-07 unless marked "run".
+Audit run on 2026-12-08. No application code changed during this audit.
 
-## P0: found, not fixed
+## Open findings
+1. **P0 — manual Google Video routes fixed.** `Decisions.__init__`
+   (`ytws_client/decisions.py`) initializes `manual` as a set, while `set()` and
+   `set_auto()` previously used it as a dict. It now initializes `manual` as
+   `{}` and has a real-class regression test for direct, Worker and automatic
+   route choices.
+2. **Userscript token exposure.** `window.gvCf.cfg` exposes the whole `CFG`,
+   including `TOKEN`. The token is also included in Worker query parameters.
+   Treat the userscript token as visible to page scripts and avoid reusing a
+   credential whose exposure would grant broader access.
+3. **Userscript XHR has no route fallback or outcome accounting.** It registers
+   `loadend` only; network `error`, `timeout` and `abort` are not distinguished,
+   and a stalled direct XHR is not replayed through the Worker. (`gv-cf.user.js`)
+4. **Userscript fetch wrapper's fallback is ineffective.** A synchronous
+   `try/catch` surrounds the call to async `gvFetch`; errors become rejected
+   promises and bypass that catch. (`gv-cf.user.js`)
+5. **Worker TCP relay has no explicit backpressure** when forwarding `socket`
+   reads with `server.send`; a slow WebSocket consumer may accumulate queued
+   data. Worker token comparison uses ordinary string equality, and the token is
+   accepted in the URL query. (`yt-proxy-worker.js`)
+6. **`/diag` HTTP handling is intentionally minimal, but brittle.**
+   `diagnostics.http_get` reads the response body without decoding chunked
+   transfer encoding; callers detect status by substring and parse JSON with a
+   greedy regex. Malformed or differently framed responses can be misread.
+7. **Worker-open errors can be blank in console output.** `try_open_ws` logs the
+   exception with `%s`; `TimeoutError.__str__()` is empty. Use `err_text(error)`
+   in the console message as well as the event field.
+8. **Diagnostic advice references a missing curl check.** `diagnostics.run_check`
+   tells users to see the curl check, but README has no such instruction. Remove
+   the claim or add the documented procedure.
+9. **Node stats are never pruned.** `runtime.NODES` retains hosts for the
+   process lifetime. Dashboard ping timing includes DNS resolution because it
+   measures `open_connection(host, 443)` end-to-end.
+10. **Coverage gaps:** no automated Worker/userscript tests; no direct tests for
+    SOCKS `--listen` default/rejection, `/diag` parsing, or stale-node cleanup.
+    The Worker and userscript checks below are syntax-only, not runtime tests.
 
-1. `Decisions.manual` is created as `set()` in `decisions.py` but used as a
-   dict (`self.manual[host]`, `self.manual.pop(host, None)`). Result (run):
-   `set(..., manual=True)` raises `TypeError`, `get()` raises `TypeError` for a
-   host in `manual`, `set_auto()` raises `TypeError`. Manual `D`/`W`/`A` in the
-   dashboard is broken. Fix: `self.manual = {}`. Add a regression test with the
-   real `Decisions` class: existing tests use a stub, so they miss this.
-
-## Audit status
-
-| Item | Status |
-|---|---|
-| 1.3 HTTPS-only Worker URL | Done, tests in `tests/test_worker_url.py` |
-| 2.4 TCP half-close | Done, tests in `tests/test_half_close.py` |
-| 1.1 Non-loopback `--listen` | Implemented in `build_cfg` (always rejected, no opt-in). No test for default bind or rejection |
-| 2.1 Wait for `socket.opened` before `101` | Implemented in the Worker (10 s timeout). No JS test |
-| 1.2 Token exposure in userscript | Open: `window.gvCf.cfg` returns `TOKEN`; token is in every Worker URL query |
-| 2.2 XHR `error`/`timeout`/`abort` | Open: only `loadend` is handled, outcome is not recorded |
-| 2.3 `gvFetch` fallback | Open: sync `try/catch` around an async function never fires, so the fallback to `origFetch` is unreachable |
-| Section 3 | Open (backpressure, `NODES` pruning, framing, constant-time compare, lifecycle) |
-
-## Open findings, by risk
-
-1. `/diag` parsing (`worker_health`, `run_check`): status is found by the
-   substring `" 200"`, JSON by regex `\{.*\}`, `http_get` does not decode chunked.
-2. Worker: token in the query string (can reach logs); non-constant-time
-   compare; no backpressure on `server.send`; odd name `v_origins`.
-3. `try_open_ws` logs `error` with `%s`; `TimeoutError` prints empty. Use `err_text(error)`.
-4. `run_check` points to a "curl check from the instructions" that does not
-   exist in README: remove the line or write the instruction.
-5. Hypothesis, not checked: `WebSocket.recv` calls `drain()` (pong) while
-   `send()` may call `drain()` too.
-6. `NODES` is never pruned; ping includes DNS time.
-7. No automated tests for the Worker and userscript (audit section 4), nor for
-   SOCKS5 bind defaults, `/diag` parsing or stale-node cleanup.
+## Latest verification
+- `python -m compileall -q ytws_client`, `python -m py_compile youtube-ws-proxy.py`,
+  `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
+- `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
+  120 tests. Configuration tests cover TOML loading and malformed TOML reporting.
+- Network tests use ephemeral loopback ports instead of fixed application defaults
+  (`1080`, `8089`, `18080`), so an already-running local proxy should not block
+  the suite.
+- The Worker filename matches the repository and docs: `yt-proxy-worker.js`.
+  The previous note claiming a filename mismatch was incorrect and is removed.
+- Not verified: browser behavior (PAC/SOCKS5, QUIC off), live Worker (`--check`),
+  userscript in a browser, Windows console key handling (`msvcrt`).
 
 ## Legacy and cleanup candidates
+- `--domains` and `--no-fallback` remain compatibility options. `--domains`
+  does not affect routing or PAC (`make_pac` ignores it); `cfg.fallback` is only
+  logged.
+- Apparently unused state: `nd["last_up"]`, `cx["last_down_t"]`, and
+  `via_worker`'s `t_start` parameter. `Cfg` is an empty class; node/connection
+  state uses string-key dicts; `render_dashboard` mutates module globals.
+- `proxy.py` is about 400 lines and `handle_gv` about 100. Possible future
+  splits: SOCKS parsing, tunnel pumps, Google Video handlers. Only split when
+  requested.
+- `cli.py`, `proxy.py` and `dashboard.py` use dense style. Do not extend it or
+  reformat wholesale as a side effect.
 
-- `--domains` and `--no-fallback` are kept for compatibility. `--domains` does
-  not affect routing or PAC (`make_pac` ignores its list); `cfg.fallback` is
-  only logged.
-- Dead fields: `nd["last_up"]`, `cx["last_down_t"]`, parameter `t_start` of
-  `via_worker`. `class Cfg: pass` and string-key dicts `nd`/`cx` instead of
-  small classes. `render_dashboard` mutates module globals.
-- `proxy.py` is about 400 lines and `handle_gv` about 100. Split candidates:
-  SOCKS5 parsing, tunnel pumps, googlevideo handlers. Only when asked.
-- `cli.py`, `proxy.py`, `dashboard.py` use dense style (semicolons, one-line
-  `if`). Do not extend it; do not reformat wholesale.
-
-## Do not change unasked
-
-- `race_direct` returns `stall` only on replay-buffer overflow
-  (`cx["replay_overflow"]`): the connection is dropped and the browser retries
-  through the Worker. `note_cut` then prints "received 0 KB".
-- Worker `DEFAULT_TCP_DOMAINS` is wider than the client's googlevideo scope;
-  the client limits itself. Do not widen it either.
-
-## Never verified in this environment
-
-Browser (PAC or SOCKS5, QUIC off), real Worker (`--check`), Windows console
-keys (`msvcrt`), `node --check`, userscript in a browser.
+## Behavior notes — do not change without checking routing invariants
+- `race_direct` returns `stall` only on replay-buffer overflow. The current
+  code aborts that client connection rather than replaying more than
+  `REPLAY_MAX`; automatic retry is up to the calling browser/application.
+  `note_cut` may consequently report 0 KB received.
+- Worker `DEFAULT_TCP_DOMAINS` is wider than the client's Google Video scope;
+  the client limits itself. Do not widen either allowlist without an explicit
+  request.

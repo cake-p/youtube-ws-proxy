@@ -8,6 +8,7 @@ import os
 import ssl
 import sys
 import time
+import tomllib
 from .config import Cfg, ConfigurationError, validate_worker_url
 from .http_connect import HttpConnectConfig, validate_bridge_port
 from .http_connect_bridge import HttpConnectBridge
@@ -42,7 +43,7 @@ async def handle_pac(pac, reader, writer):
 def parse_args(argv):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="SOCKS5: googlevideo:443 DIRECT -> Worker; остальные TCP destinations через Worker")
-    parser.add_argument("--config", default=os.path.join(here, "youtube-ws-proxy.json"))
+    parser.add_argument("--config", default=os.path.join(here, "youtube-ws-proxy.toml"))
     parser.add_argument("--worker", help="https://NAME.SUBDOMAIN.workers.dev")
     parser.add_argument("--token", help="TOKEN (секрет Worker'а)")
     parser.add_argument("--listen", default="127.0.0.1:1080", help="адрес SOCKS5 (по умолчанию 127.0.0.1:1080)")
@@ -73,14 +74,15 @@ def parse_args(argv):
     preliminary, _ = parser.parse_known_args(argv)
     if os.path.exists(preliminary.config):
         try:
-            with open(preliminary.config, encoding="utf-8-sig") as source:
-                parser.set_defaults(**{key.replace("-", "_"): value for key, value in json.load(source).items()})
-        except Exception as error:
+            with open(preliminary.config, "rb") as source:
+                settings = tomllib.load(source)
+                parser.set_defaults(**{key.replace("-", "_"): value for key, value in settings.items()})
+        except (OSError, tomllib.TOMLDecodeError) as error:
             print("Не удалось прочитать", preliminary.config, error)
     return parser.parse_args(argv)
 
 def build_cfg(args):
-    if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или youtube-ws-proxy.json)")
+    if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или youtube-ws-proxy.toml)")
     if not 1 <= args.pac_port <= 65535 and args.pac_port != 0:
         raise ConfigurationError("порт --pac-port должен быть 0 или находиться в диапазоне 1-65535")
     if not 1 <= args.http_connect_port <= 65535 and args.http_connect_port != 0:

@@ -1,7 +1,6 @@
 import asyncio
 import contextlib
 import io
-import json
 import sys
 import tempfile
 import unittest
@@ -50,27 +49,35 @@ class ConfigLoadingTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         self.build(["--http-connect-port", value])
 
-    def test_json_key_is_recognized(self):
+    def test_toml_key_is_recognized(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config.json"
-            path.write_text(json.dumps({"http_connect_port": 18081}), encoding="utf-8")
+            path = Path(folder) / "config.toml"
+            path.write_text('http_connect_port = 18081\n', encoding="utf-8")
             self.assertEqual(self.build(config=str(path)).http_connect_port, 18081)
 
-    def test_cli_value_overrides_json_default(self):
+    def test_cli_value_overrides_toml_default(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config.json"
-            path.write_text(json.dumps({"http_connect_port": 18081}), encoding="utf-8")
+            path = Path(folder) / "config.toml"
+            path.write_text('http_connect_port = 18081\n', encoding="utf-8")
             cfg = self.build(["--http-connect-port", "18082"], config=str(path))
             self.assertEqual(cfg.http_connect_port, 18082)
 
-    def test_json_invalid_port_is_rejected(self):
+    def test_toml_invalid_port_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "config.json"
-            path.write_text(json.dumps({"http_connect_port": 70000}), encoding="utf-8")
+            path = Path(folder) / "config.toml"
+            path.write_text('http_connect_port = 70000\n', encoding="utf-8")
             with self.assertRaises(client.ConfigurationError):
                 self.build(config=str(path))
 
-    def test_json_non_integer_port_is_rejected(self):
+    def test_malformed_toml_is_reported(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.toml"
+            path.write_text('http_connect_port = "unterminated\n', encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                client.parse_args(["--config", str(path)])
+        self.assertIn("Не удалось прочитать", output.getvalue())
+
+    def test_toml_non_integer_port_is_rejected(self):
         for value in ("18080", 18080.5, None, True):
             with self.subTest(value=value):
                 with self.assertRaises(client.ConfigurationError):
@@ -414,11 +421,14 @@ class BridgeListenerTests(unittest.IsolatedAsyncioTestCase):
 
     async def reserved_port(self):
         # The bridge refuses port 0 itself, so tests pick a real ephemeral port.
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        return port
+        for _ in range(20):
+            probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+            port = probe.sockets[0].getsockname()[1]
+            probe.close()
+            await probe.wait_closed()
+            if port not in (1080, 8089, 18080):
+                return port
+        self.fail("could not reserve a non-default loopback port")
 
     async def start_bridge(self, socks_port):
         bridge = client.HttpConnectBridge(self.config(await self.reserved_port(), socks_port))
@@ -822,11 +832,14 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             writer.close()
 
     async def free_port(self):
-        probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
-        port = probe.sockets[0].getsockname()[1]
-        probe.close()
-        await probe.wait_closed()
-        return port
+        for _ in range(20):
+            probe = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
+            port = probe.sockets[0].getsockname()[1]
+            probe.close()
+            await probe.wait_closed()
+            if port not in (1080, 8089, 18080):
+                return port
+        self.fail("could not reserve a non-default loopback port")
 
     async def start_app(self, *extra):
         # --listen 0 asks for an ephemeral SOCKS5 port; amain() updates cfg.listen_port

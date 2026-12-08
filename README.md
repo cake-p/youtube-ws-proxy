@@ -64,20 +64,24 @@ python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token Y
 python youtube-ws-proxy.py --help
 ```
 
-Настройки также можно хранить в `youtube-ws-proxy.json`:
+Настройки удобно хранить в `youtube-ws-proxy.toml`:
 
-```json
-{
-  "worker": "https://NAME.SUBDOMAIN.workers.dev",
-  "token": "YOUR_TOKEN",
-  "http_connect_port": 18080
-}
+```toml
+worker = "https://NAME.SUBDOMAIN.workers.dev"
+token = "YOUR_TOKEN"
+http_connect_port = 18080
+pac_port = 8089
+listen = "127.0.0.1:1080"
 ```
+
+Скопируйте [`youtube-ws-proxy.toml.example`](./youtube-ws-proxy.toml.example)
+как `youtube-ws-proxy.toml` и заполните `worker` и `token`. Значения CLI имеют
+приоритет над настройками из TOML-файла.
 
 `http_connect_port` соответствует `--http-connect-port`; значение по умолчанию
 `0` — мост выключен. `--check` не запускает ни один listener, включая мост.
 
-`--events-filter` (`events_filter` в JSON, значения `all` или `gv`) управляет
+`--events-filter` (`events_filter` в TOML, значения `all` или `gv`) управляет
 только списком «Последние события» в консольной таблице: `gv` оставляет события
 PAC, googlevideo и YouTube, `all` — все. Файл журнала фильтр не затрагивает.
 
@@ -136,7 +140,7 @@ TTL cache, автоматический Direct First. Dashboard позволяе
 Журнал переключений по умолчанию — `youtube-ws-proxy.log`; доступны `--log-file`,
 `--no-log`, `--log-json`, `--log-conns` и `--log-max-mb`. События маршрутизации
 включают `SOCKS_ROUTE`, `PAC_POLICY`, `WORKER_REJECTED` и `SWITCH_TO_WORKER`.
-Не добавляйте в репозиторий `youtube-ws-proxy.json`, `gv-bad.txt` или `*.log`.
+Не добавляйте в репозиторий `youtube-ws-proxy.toml`, `gv-bad.txt` или `*.log`.
 
 ## Проверки и структура
 ```bat

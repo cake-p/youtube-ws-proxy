@@ -10,6 +10,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 class RoutePolicyTests(unittest.TestCase):
+    def test_real_manual_decisions_support_direct_worker_and_auto(self):
+        decisions = client.Decisions(ttl=60, force_file=None)
+
+        decisions.set("a.googlevideo.com", "direct", manual=True)
+        self.assertEqual(decisions.get("a.googlevideo.com"), "direct")
+        self.assertTrue(decisions.is_manual("a.googlevideo.com"))
+
+        decisions.set("a.googlevideo.com", "worker", manual=True)
+        self.assertEqual(decisions.get("a.googlevideo.com"), "worker")
+
+        decisions.set_auto("a.googlevideo.com")
+        self.assertFalse(decisions.is_manual("a.googlevideo.com"))
+        self.assertIsNone(decisions.get("a.googlevideo.com"))
+
     def test_googlevideo_exact_and_suffix(self):
         self.assertTrue(client.matches_googlevideo("googlevideo.com"))
         self.assertTrue(client.matches_googlevideo("rr1---sn.example.googlevideo.com"))
