@@ -85,7 +85,7 @@ class EventLog:
         self.path, self.as_json, self.logger = path, as_json, None
         if path:
             try:
-                logger = logging.getLogger("yt-ws-client.events.%d" % id(self))
+                logger = logging.getLogger("youtube-ws-proxy.events.%d" % id(self))
                 logger.setLevel(logging.INFO)
                 logger.propagate = False
                 handler = logging.handlers.RotatingFileHandler(path, maxBytes=int(max_mb * 1024 * 1024), backupCount=backups, encoding="utf-8")

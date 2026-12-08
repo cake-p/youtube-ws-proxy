@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# Command-line entry point for ytws_client; re-exports legacy imports.
+# Command-line entry point for ytws_client.
 
 from ytws_client import *
 

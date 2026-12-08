@@ -15,7 +15,7 @@ async def http_get(cfg, path):
                                                                     server_hostname=cfg.w_host if cfg.w_ssl else None), 12)
     try:
         authority = cfg.w_host if cfg.w_port == 443 else "%s:%d" % (cfg.w_host, cfg.w_port)
-        writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: yt-ws-client/%s\r\n\r\n" %
+        writer.write(("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: youtube-ws-proxy/%s\r\n\r\n" %
                       (path, authority, "1.0")).encode())
         await writer.drain(); data = await asyncio.wait_for(reader.read(), 15)
     finally:
@@ -43,7 +43,7 @@ async def tls_probe(cfg, host, ctx):
             try: tls.do_handshake(); break
             except ssl.SSLWantReadError: await flush(); await feed()
         await flush()
-        tls.write(("HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: yt-ws-client\r\n\r\n" % host).encode())
+        tls.write(("HEAD / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nUser-Agent: youtube-ws-proxy\r\n\r\n" % host).encode())
         await flush(); response = b""
         while b"\r\n" not in response:
             try:

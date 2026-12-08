@@ -42,7 +42,7 @@ async def handle_pac(pac, reader, writer):
 def parse_args(argv):
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     parser = argparse.ArgumentParser(description="SOCKS5: googlevideo:443 DIRECT -> Worker; остальные TCP destinations через Worker")
-    parser.add_argument("--config", default=os.path.join(here, "yt-ws-client.json"))
+    parser.add_argument("--config", default=os.path.join(here, "youtube-ws-proxy.json"))
     parser.add_argument("--worker", help="https://NAME.SUBDOMAIN.workers.dev")
     parser.add_argument("--token", help="TOKEN (секрет Worker'а)")
     parser.add_argument("--listen", default="127.0.0.1:1080", help="адрес SOCKS5 (по умолчанию 127.0.0.1:1080)")
@@ -57,7 +57,7 @@ def parse_args(argv):
     parser.add_argument("--probe-cafile", help=argparse.SUPPRESS)
     parser.add_argument("--check", action="store_true", help="проверить Worker и цепочку, затем выйти")
     parser.add_argument("--host", action="append", help="узел для --check (можно несколько раз)")
-    parser.add_argument("--log-file", default=os.path.join(here, "yt-ws-client.log"), help="файл журнала переключений узлов")
+    parser.add_argument("--log-file", default=os.path.join(here, "youtube-ws-proxy.log"), help="файл журнала переключений узлов")
     parser.add_argument("--no-log", action="store_true", help="не писать файл журнала")
     parser.add_argument("--log-json", action="store_true", help="журнал в формате JSON Lines вместо key=value")
     parser.add_argument("--log-conns", action="store_true", help="писать в журнал и итог каждого соединения (CONN)")
@@ -80,7 +80,7 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 def build_cfg(args):
-    if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или yt-ws-client.json)")
+    if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или youtube-ws-proxy.json)")
     if not 1 <= args.pac_port <= 65535 and args.pac_port != 0:
         raise ConfigurationError("порт --pac-port должен быть 0 или находиться в диапазоне 1-65535")
     if not 1 <= args.http_connect_port <= 65535 and args.http_connect_port != 0:

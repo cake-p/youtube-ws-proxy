@@ -2,7 +2,7 @@ __pycache__/
 .vscode/
 docs/*
 !docs/NODES.md
-yt-ws-client.json
+youtube-ws-proxy.json
 gv-bad.txt
 *.bat
 *.log

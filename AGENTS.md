@@ -16,7 +16,7 @@ one Worker interface.
 - PAC (`127.0.0.1:8089`) sends only googlevideo to SOCKS5. It is optional:
   `--pac-port 0` disables PAC only, never the routing.
 - Console node table (manual route D/W/A, ping) and event log
-  `yt-ws-client.log`.
+  `youtube-ws-proxy.log`.
 
 ## Project map
 
@@ -24,7 +24,7 @@ Read this first. Open only the files the task needs.
 
 | Path | Role |
 |---|---|
-| `yt-ws-client.py` | Launcher only (`from ytws_client import *`) |
+| `youtube-ws-proxy.py` | Primary launcher (`from ytws_client import *`) |
 | `ytws_client/cli.py` | Args, JSON config, `build_cfg`, PAC server, `amain` |
 | `ytws_client/config.py` | `Cfg`, `ConfigurationError`, `validate_worker_url` |
 | `ytws_client/routing.py` | Pure: `matches_googlevideo`, `select_socks_route`, `make_pac` |
@@ -46,11 +46,11 @@ or the `/diag` response in one component requires checking the other two.
 
 ```bat
 python -m compileall -q ytws_client
-python -m py_compile yt-ws-client.py
-python yt-ws-client.py --help
+python -m py_compile youtube-ws-proxy.py
+python youtube-ws-proxy.py --help
 python -m unittest discover -s tests -p "test_*.py"
 node --check yt-proxy-worker.js
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_TOKEN --check --host redirector.googlevideo.com
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_TOKEN --check --host redirector.googlevideo.com
 ```
 
 - `--check` needs the network. Without access to `workers.dev` it fails in
@@ -80,7 +80,7 @@ python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token TEST_
 - Do not swallow exceptions in network paths. `run_pair` logs unexpected
   errors; ordinary disconnects only with `-v`. `EventLog.event` is the one
   intentional exception.
-- A new CLI argument must also work from `yt-ws-client.json` (keys: `-` -> `_`
+- A new CLI argument must also work from `youtube-ws-proxy.json` (keys: `-` -> `_`
   via `set_defaults`), be documented in `README.md` and covered by a test.
 
 ## Invariants (do not break)
@@ -152,7 +152,7 @@ Ask first:
 
 Never:
 - put a real token in files, commands, logs, tests or comments;
-- publish `yt-ws-client.json`, `gv-bad.txt`, `*.log` or remove them from
+- publish `youtube-ws-proxy.json`, `gv-bad.txt`, `*.log` or remove them from
   `.gitignore`; do not paste `gv-bad.txt` into docs;
 - allow an HTTP Worker URL, disable certificate checks or bind `--listen`
   to a non-loopback address;

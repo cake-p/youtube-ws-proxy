@@ -1,6 +1,6 @@
 // yt-proxy-worker.js — один Cloudflare Worker для обоих клиентов
 //
-//   yt-ws-client.py   ->  WebSocket  /ws?dst=<host>&k=TOKEN      (TCP-реле, TLS сквозной)
+//   youtube-ws-proxy.py ->  WebSocket  /ws?dst=<host>&k=TOKEN      (TCP-реле, TLS сквозной)
 //   gv-cf.user.js     ->  HTTP       /gv/<host>/videoplayback?...&__k=TOKEN
 //   оба клиента       ->  проверка   /diag?__k=TOKEN             (режимы, дата-центр, исходящий IP)
 //
@@ -8,7 +8,7 @@
 //   1. Workers & Pages -> Create -> Hello World -> Edit code -> вставить этот файл -> Deploy.
 //   2. Settings -> Variables and Secrets -> Add -> тип Secret, имя TOKEN, значение — длинная случайная строка.
 //      (Либо впиши её в TOKEN_FALLBACK ниже, но секрет надёжнее.)
-//   3. Ту же строку укажи в yt-ws-client.py (--token) и в gv-cf.user.js (TOKEN).
+//   3. Ту же строку укажи в youtube-ws-proxy.py (--token) и в gv-cf.user.js (TOKEN).
 //
 // Необязательные переменные окружения:
 //   ALLOWED_ORIGINS  — через запятую, откуда разрешён CORS (по умолчанию YouTube)

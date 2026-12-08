@@ -53,7 +53,7 @@ def render_dashboard(cfg, color=True, now=None):
             state += " | ОБРЕЗАН на %.0f КБ" % stats["cut"][1]
             if stats["active"] == 0 or color_code in ("90", "32"): color_code = "31;1"
         route = cfg.dec.get(host) if cfg.dec.is_manual(host) else stats["path"]
-        path = {"direct": "прямо", "worker": "Worker"}.get(route, "—")
+        path = {"direct": "прямой", "worker": "Worker"}.get(route, "—")
         if host in cfg.dec.forced: path += "*"
         rows.append((stats["active"], stats["speed"], stats["last"], host, stats, path, state, color_code))
     rows.sort(key=lambda row: (-row[0], -row[1], -row[2]))
@@ -62,16 +62,16 @@ def render_dashboard(cfg, color=True, now=None):
     active = sum(stats["active"] for stats in NODES.values())
     bridge = getattr(cfg, "http_bridge", None)
     bridge_port = bridge.port if bridge is not None else cfg.http_connect_port
-    header = "yt-ws-client | SOCKS5 %s:%d | PAC %s | HTTP-мост %s | Worker %s" % (
+    header = "youtube-ws-proxy | SOCKS5 %s:%d | PAC %s | HTTP-мост %s | Worker %s" % (
         cfg.listen_host, cfg.listen_port,
         ("http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port)) if cfg.pac_port else "выкл",
         ("http://%s:%d" % (cfg.listen_host, bridge_port)) if cfg.http_connect_port else "выкл",
         cfg.w_host)
     lines = [C("1", header),
              "Worker: " + C("32" if cfg.worker_state.startswith("OK") else "31;1", cfg.worker_state), bridge_line(cfg)] + [
-             "Узлов в таблице: %d | Соединений: %d | Прямо: %d | Через Worker: %d | Переключений: %d | Обрезаний: %d | Сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" %
+             "Узлов в таблице: %d | Соединений: %d | Прямой: %d | Через Worker: %d | Переключений: %d | Обрезаний: %d | Сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" %
              (len(rows), active, STATS["direct"], STATS["worker"], STATS["switched"], STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0),
-             "Трафик: прямо ↓ %.1f МБ  ↑ %.1f МБ | Worker ↓ %.1f МБ  ↑ %.1f МБ" %
+             "Трафик: прямой ↓ %.1f МБ  ↑ %.1f МБ | Worker ↓ %.1f МБ  ↑ %.1f МБ" %
              (STATS["direct_down"] / 1048576.0, STATS["direct_up"] / 1048576.0,
               STATS["worker_down"] / 1048576.0, STATS["worker_up"] / 1048576.0), "",
              "Узел".ljust(30) + "Путь".ljust(8) + "Ping".rjust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8) + "↑КБ".rjust(8) + "TTFB".rjust(8) + "Сбои".rjust(6) + "  Состояние"]
@@ -102,7 +102,7 @@ def bridge_line(cfg, color=True):
     port = bridge.port or cfg.http_connect_port
     last = bridge.last_tunnel
     when = "—" if last is None else "%d с назад" % max(0, int(time.monotonic() - last[2]))
-    return ("HTTP CONNECT-мост: %s:%d | соединений %d | активных %d | отклонено %d | последнее: %s | %s | ↓ %.1f МБ  ↑ %.1f МБ" %
+    return ("HTTP CONNECT-мост: %s:%d | Соединений %d | Активных %d | Отклонено %d | Последнее: %s | %s | ↓ %.1f МБ  ↑ %.1f МБ" %
             (cfg.listen_host, port, bridge.conns, bridge.active, bridge.rejected,
              "%s:%d" % (last[0], last[1]) if last else "—", when,
              STATS["bridge_down"] / 1048576.0, STATS["bridge_up"] / 1048576.0))

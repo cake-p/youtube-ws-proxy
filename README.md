@@ -1,10 +1,13 @@
-# yt-ws-client
+# youtube-ws-proxy
 Локальный SOCKS5-клиент на Python 3.12 без сторонних runtime-зависимостей. Для
 DNS-адресов `googlevideo.com` и поддоменов на порту 443 сначала используется
 прямое TCP-подключение с существующим переключением на Cloudflare Worker. Все
 остальные SOCKS5 TCP-запросы сразу идут через Worker к точному адресу и порту;
 при отказе Worker direct fallback нет. TLS остаётся сквозным: клиент и Worker
 передают только зашифрованные байты.
+
+Краткое описание репозитория: локальный SOCKS5-прокси для YouTube/Google Video
+с прямым TCP-подключением и маршрутизацией через Cloudflare Worker.
 
 ## Маршрутизация
 - SOCKS5 слушает `127.0.0.1:1080`. Приложения подключаются к нему напрямую;
@@ -34,19 +37,19 @@ DNS-адресов `googlevideo.com` и поддоменов на порту 443
 документацию или репозиторий):
 
 ```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN
 ```
 
 Только SOCKS5, без PAC:
 
 ```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --pac-port 0
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --pac-port 0
 ```
 
 HTTP CONNECT-мост на порту `18080` (приложения используют его как HTTP-прокси):
 
 ```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --http-connect-port 18080
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --http-connect-port 18080
 ```
 
 Мост принимает только `CONNECT host:port` (`HTTP/1.0`/`HTTP/1.1`), обычные HTTP
@@ -57,11 +60,11 @@ python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_
 Проверка Worker/TLS-туннеля и справка:
 
 ```bat
-python yt-ws-client.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --check
-python yt-ws-client.py --help
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --check
+python youtube-ws-proxy.py --help
 ```
 
-Настройки также можно хранить в `yt-ws-client.json`:
+Настройки также можно хранить в `youtube-ws-proxy.json`:
 
 ```json
 {
@@ -130,26 +133,25 @@ Google Video host без manual route. Приоритет: manual `D/W`, force-f
 TTL cache, автоматический Direct First. Dashboard позволяет выбрать `D`, `W`,
 `A` и выполнить прямой TCP ping узла.
 
-Журнал переключений по умолчанию — `yt-ws-client.log`; доступны `--log-file`,
+Журнал переключений по умолчанию — `youtube-ws-proxy.log`; доступны `--log-file`,
 `--no-log`, `--log-json`, `--log-conns` и `--log-max-mb`. События маршрутизации
 включают `SOCKS_ROUTE`, `PAC_POLICY`, `WORKER_REJECTED` и `SWITCH_TO_WORKER`.
-Не добавляйте в репозиторий `yt-ws-client.json`, `gv-bad.txt` или `*.log`.
+Не добавляйте в репозиторий `youtube-ws-proxy.json`, `gv-bad.txt` или `*.log`.
 
 ## Проверки и структура
 ```bat
-python -m py_compile yt-ws-client.py
+python -m py_compile youtube-ws-proxy.py
 python -m unittest discover -s tests -p "test_*.py"
 node --check yt-proxy-worker.js
 ```
 
-`yt-ws-client.py` — совместимый launcher, реализация разделена в `ytws_client/`
-на CLI, routing, SOCKS/tunnel, decisions, Worker WebSocket, runtime, diagnostics
-и dashboard модули. `--help` проверяет только CLI и не заменяет импорты,
-компиляцию модулей и тесты. Полная исходная версия до декомпозиции доступна в
-Git как `git show HEAD:yt-ws-client.py`.
+`youtube-ws-proxy.py` — основной launcher. Код разделён в `ytws_client/` на CLI,
+routing, SOCKS/tunnel, decisions, Worker WebSocket, runtime, diagnostics и
+dashboard модули. `--help` проверяет только CLI и не заменяет импорты,
+компиляцию модулей и тесты.
 
 HTTP CONNECT-мост реализован в `ytws_client/http_connect.py` (разбор запроса и
 SOCKS5-клиент) и `ytws_client/http_connect_bridge.py` (listener и relay).
 
 Для сборки необязательного EXE установите PyInstaller и выполните
-`pyinstaller --onefile yt-ws-client.py`.
+`pyinstaller --onefile youtube-ws-proxy.py`.

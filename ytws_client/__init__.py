@@ -1,4 +1,4 @@
-# Modular implementation package for the yt-ws-client application.
+# Modular implementation package for the youtube-ws-proxy application.
 
 from .config import Cfg, ConfigurationError, validate_worker_url
 from .routing import matches_googlevideo, select_socks_route, make_pac

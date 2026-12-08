@@ -2,7 +2,7 @@
 // @name         GV CF — googlevideo: напрямую, а недоступные узлы через Cloudflare Worker
 // @namespace    local.gvcf
 // @version      1.0.0
-// @description  Порт yt-ws-client.py для браузера: пробует узел googlevideo напрямую, при зависании или «обрезке» переключает на Worker (/gv/), показывает таблицу узлов
+// @description  Браузерная часть youtube-ws-proxy: пробует узел googlevideo напрямую, при зависании или «обрезке» переключает на Worker (/gv/), показывает таблицу узлов
 // @match        https://*.youtube.com/*
 // @run-at       document-start
 // @grant        none
@@ -70,7 +70,7 @@
   function setDec(host, d) {
     if (forced.has(host)) return;
     const old = st.dec[host];
-    if (!old || old[0] !== d) log('решение: ' + short(host) + ' → ' + (d === 'worker' ? 'Worker' : 'напрямую'));
+    if (!old || old[0] !== d) log('Решение: ' + short(host) + ' → ' + (d === 'worker' ? 'Worker' : 'напрямую'));
     st.dec[host] = [d, Date.now() + CFG.TTL_S * 1000];
     dirty = true;
     const keys = Object.keys(st.dec);
@@ -393,7 +393,7 @@
   }
 
   function pathLabel(r) {
-    const p = r.nd.path === 'worker' ? 'Worker' : (r.nd.path === 'direct' ? 'прямо' : '—');
+    const p = r.nd.path === 'worker' ? 'Worker' : (r.nd.path === 'direct' ? 'прямой' : '—');
     return p + (r.forced ? '*' : '');
   }
 
@@ -508,7 +508,7 @@
     badge.title = 'GV CF (Alt+Shift+G)';
     badge.addEventListener('click', toggle);
     panel = el('div', { position: 'fixed', left: '12px', bottom: '46px', zIndex: '2147483647', width: 'min(760px, calc(100vw - 24px))', maxHeight: '72vh', overflow: 'auto', background: '#202124', color: '#e8eaed', font: font, border: '1px solid #5f6368', borderRadius: '10px', padding: '10px', boxShadow: '0 4px 20px rgba(0,0,0,.5)', display: 'none' });
-    panel.appendChild(el('div', { fontWeight: '600', marginBottom: '6px' }, 'GV CF: узлы googlevideo (прямо / через Worker)'));
+    panel.appendChild(el('div', { fontWeight: '600', marginBottom: '6px' }, 'GV CF: узлы googlevideo (прямой / через Worker)'));
     listBox = el('div');
     const bar = el('div', { display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' });
     modeBtn = btn('Режим: ' + CFG.MODE, function () {

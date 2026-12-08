@@ -34,7 +34,7 @@ class WebSocket:
             authority = host if port == 443 else "%s:%d" % (host, port)
             request = ("GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n"
-                       "User-Agent: yt-ws-client/%s\r\n\r\n") % (path, authority, key, VERSION)
+                       "User-Agent: youtube-ws-proxy/%s\r\n\r\n") % (path, authority, key, VERSION)
             writer.write(request.encode())
             await writer.drain()
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
