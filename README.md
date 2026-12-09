@@ -1,39 +1,116 @@
-# youtube-ws-proxy
-Локальный SOCKS5-клиент на Python 3.12 без сторонних runtime-зависимостей. Для
-DNS-адресов `googlevideo.com` и поддоменов на порту 443 сначала используется
-прямое TCP-подключение с существующим переключением на Cloudflare Worker. Все
-остальные SOCKS5 TCP-запросы сразу идут через Worker к точному адресу и порту;
-при отказе Worker direct fallback нет. TLS остаётся сквозным: клиент и Worker
-передают только зашифрованные байты.
+<div align="center">
 
-Краткое описание репозитория: локальный SOCKS5-прокси для YouTube/Google Video
-с прямым TCP-подключением и маршрутизацией через Cloudflare Worker.
+# YouTube WebSocket Proxy
 
-## Маршрутизация
-- SOCKS5 слушает `127.0.0.1:1080`. Приложения подключаются к нему напрямую;
-  PAC для приложений не нужен.
-- Для SOCKS5 DNS ATYP `googlevideo.com` / `*.googlevideo.com:443` применяется
-  Google Video политика: manual D/W, force-file, TTL cache, затем Direct First.
-  При переключении на Worker повторяются буферизованные данные до лимита
-  `REPLAY_MAX` (64 KiB). Manual `D` запрещает Worker fallback, `W` исключает
-  возврат на direct; `A` снимает manual choice.
-- Все остальные TCP destinations (другие домены, IP, порты и также IP ATYP для
-  googlevideo) используют Worker-only маршрут и не обращаются к Decisions,
-  `gv-bad.txt` или direct connector.
-- PAC-сервер по умолчанию слушает `127.0.0.1:8089`: он направляет только
-  `googlevideo.com` и поддомены в SOCKS5, а остальное оставляет `DIRECT`.
-  `--pac-port 0` отключает только PAC listener, не SOCKS и его маршрутизацию.
-- При использовании браузера настройте PAC `http://127.0.0.1:8089/proxy.pac`.
-  Если задать браузеру SOCKS напрямую, браузерный трафик также пойдёт по SOCKS
-  policy. Для Chromium отключите QUIC, если нужен чистый TCP-тест.
-- HTTP CONNECT-мост для приложений, которые умеют только HTTP-прокси, по
-  умолчанию выключен (`--http-connect-port 0`). При включении он слушает только
-  loopback на адресе `--listen`; каждый `CONNECT host:port` открывает TCP к
-  локальному SOCKS5 и передаётся в существующую маршрутизацию. Direct fallback и
-  собственных правил маршрутизации у моста нет.
+**Локальный SOCKS5-прокси для YouTube / Google Video.**
+Сначала пробует прямое соединение, а если узел молчит — переключается на ваш собственный Cloudflare Worker.
+
+![Python 3.12](https://img.shields.io/badge/python-3.12-blue)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows-lightgrey)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+</div>
+
+**Содержание:**
+[Описание](#описание) ·
+[Как запустить](#как-запустить) ·
+[Развёртывание Cloudflare Worker](#cloudflare-worker-setup) ·
+[Подробности](#подробности)
+
+---
+
+## Описание
+
+`youtube-ws-proxy` работает на вашем компьютере и принимает соединения от браузера
+или другого приложения. Видео с YouTube идёт напрямую, пока узел Google Video
+отвечает; если нет — тот же поток автоматически уходит через Cloudflare Worker,
+который вы разворачиваете сами (бесплатного аккаунта достаточно).
+
+```mermaid
+flowchart LR
+    A["Браузер или приложение"] -->|"PAC или SOCKS5"| P["youtube-ws-proxy<br/>127.0.0.1:1080"]
+    P -->|"googlevideo.com:443<br/>сначала напрямую"| G[("Узел Google Video")]
+    P -->|"всё остальное<br/>и запасной путь"| W["Cloudflare Worker"]
+    W --> N[("Интернет")]
+```
+
+- **Прямо, пока работает.** Для `googlevideo.com:443` клиент сначала подключается напрямую;
+  если узел не ответил за 3 секунды или сбросил соединение, соединение переносится на Worker.
+- **Остальное — через Worker.** Все прочие TCP-запросы сразу идут через Worker; прямого запасного пути у них нет.
+- **Шифрование не трогаем.** TLS остаётся сквозным: клиент и Worker передают только зашифрованные байты.
+- **Видно, что происходит.** В консоли живая таблица узлов: путь, скорость, ping, сбои, а клавишами можно
+  принудительно выбрать маршрут для узла.
+
+**Что понадобится:** Windows, [Python 3.12](https://www.python.org/downloads/) (сторонние пакеты не нужны)
+и бесплатный аккаунт [Cloudflare](https://dash.cloudflare.com/).
+
+---
+
+## Как запустить
+
+> **Нет Worker?** Сначала [поднимите его](#cloudflare-worker-setup) — это 5–10 минут.
+> Если запустить клиент без настроек, он сам подскажет, что делать, и выдаст два готовых токена.
+
+1. **Скачайте проект** и распакуйте в любую папку.
+2. **Создайте файл настроек.** Скопируйте
+   [`youtube-ws-proxy.toml.example`](./youtube-ws-proxy.toml.example) как `youtube-ws-proxy.toml`
+   и впишите свои значения:
+
+   ```toml
+   worker = "https://NAME.SUBDOMAIN.workers.dev"
+   token = "ВАШ_ТОКЕН"
+   ```
+
+3. **Запустите.** Двойной клик по [`start.bat`](./start.bat) или команда:
+
+   ```bat
+   python youtube-ws-proxy.py
+   ```
+
+4. **Подключите браузер.** В настройках прокси системы или браузера укажите адрес сценария
+   автонастройки (PAC):
+
+   ```text
+   http://127.0.0.1:8089/proxy.pac
+   ```
+
+   В PAC через клиент идёт только `googlevideo.com`, всё остальное браузер открывает как обычно.
+   Для Chromium отключите QUIC, если нужен чистый TCP-тест.
+5. **Откройте видео на YouTube.** В консоли появятся узлы Google Video.
+   Управление таблицей:
+
+   | Клавиша | Действие |
+   |---|---|
+   | `↑` / `↓` | выбрать узел |
+   | `D` (`В`) | всегда напрямую |
+   | `W` (`Ц`) | всегда через Worker |
+   | `A` (`Ф`) | автоматически |
+   | `P` (`З`) | измерить прямой TCP ping |
+   | `Ctrl+C` | выйти |
+
+   Буквы в скобках — те же клавиши на русской раскладке.
+
+**Проверить Worker и цепочку** без запуска прокси:
+
+```bat
+python youtube-ws-proxy.py --check
+```
+
+### Если что-то не работает
+
+| Что видите | Причина и что делать |
+|---|---|
+| «ОШИБКА КОНФИГУРАЦИИ: не заданы …» | Не заполнен `worker` или `token`. Создайте `youtube-ws-proxy.toml` (шаг 2). |
+| `403` при `--check` | Токен в клиенте не совпадает с секретом `TOKEN` в Worker. |
+| `500` при `--check` | В Worker не задан секрет `TOKEN` — добавьте его ([шаг 4](#cloudflare-worker-setup)). |
+| В строке `Worker:` написано «НЕДОСТУПЕН» | Проверьте адрес Worker и откройте его в браузере: `workers.dev` должен быть доступен из вашей сети. |
+| Видео не идёт через клиент | Проверьте адрес PAC и убедитесь, что клиент запущен. |
+
+---
 
 <a id="cloudflare-worker-setup"></a>
 ## Развёртывание Cloudflare Worker
+
 Клиенту нужен собственный Worker: он принимает WebSocket от клиента и передаёт
 зашифрованные байты дальше. Достаточно бесплатного аккаунта Cloudflare. Названия
 пунктов меню в панели Cloudflare со временем меняются; ниже — порядок действий,
@@ -71,11 +148,11 @@ DNS-адресов `googlevideo.com` и поддоменов на порту 443
    ```
 
    Ожидается успешная проверка `/diag`. `403` означает, что токен клиента не
-   совпадает с секретом `TOKEN`; `500` — что секрет не задан (см. «Запуск»).
+   совпадает с секретом `TOKEN`; `500` — что секрет не задан.
 
-Секрет можно задать и через Wrangler (в проекте Worker): `npx wrangler secret put TOKEN`. Необязательные переменные Worker
-(`ALLOWED_ORIGINS`, `TCP_IP_CIDRS`) описаны ниже, в разделе «Worker и
-ограничения доступа». Тот же токен нужен userscript `gv-cf.user.js`, если вы им
+Секрет можно задать и через Wrangler (в проекте Worker): `npx wrangler secret put TOKEN`.
+Необязательные переменные Worker (`ALLOWED_ORIGINS`, `TCP_IP_CIDRS`) описаны ниже, в разделе
+«Worker и ограничения доступа». Тот же токен нужен userscript `gv-cf.user.js`, если вы им
 пользуетесь.
 
 Если запустить клиент без файла настроек, без адреса Worker или без токена, он
@@ -83,8 +160,56 @@ DNS-адресов `googlevideo.com` и поддоменов на порту 443
 примера токена (код возврата `2`). Токены создаются при каждом запуске заново и
 нигде не сохраняются: выберите один, задайте его в Worker и в клиенте.
 
-## Запуск
-Сначала разверните Worker (см. «Развёртывание Cloudflare Worker» выше). Подставьте URL своего Worker и токен (не помещайте реальные секреты в логи,
+---
+
+## Подробности
+
+Дальше — справочная информация: как устроена маршрутизация, все параметры, ограничения Worker,
+журнал и проверки. Для обычного использования она не нужна.
+
+**Оглавление раздела:**
+[Маршрутизация](#маршрутизация) ·
+[Параметры запуска](#параметры-запуска) ·
+[HTTP CONNECT-мост](#http-connect-мост) ·
+[Консольная таблица](#консольная-таблица) ·
+[Worker и ограничения доступа](#worker-и-ограничения-доступа) ·
+[Google Video решения и журнал](#google-video-решения-и-журнал) ·
+[Проверки и структура](#проверки-и-структура)
+
+### Маршрутизация
+
+Локальный SOCKS5-клиент на Python 3.12 без сторонних runtime-зависимостей. Для
+DNS-адресов `googlevideo.com` и поддоменов на порту 443 сначала используется
+прямое TCP-подключение с существующим переключением на Cloudflare Worker. Все
+остальные SOCKS5 TCP-запросы сразу идут через Worker к точному адресу и порту;
+при отказе Worker direct fallback нет. TLS остаётся сквозным: клиент и Worker
+передают только зашифрованные байты.
+
+- SOCKS5 слушает `127.0.0.1:1080`. Приложения подключаются к нему напрямую;
+  PAC для приложений не нужен.
+- Для SOCKS5 DNS ATYP `googlevideo.com` / `*.googlevideo.com:443` применяется
+  Google Video политика: manual D/W, force-file, TTL cache, затем Direct First.
+  При переключении на Worker повторяются буферизованные данные до лимита
+  `REPLAY_MAX` (64 KiB). Manual `D` запрещает Worker fallback, `W` исключает
+  возврат на direct; `A` снимает manual choice.
+- Все остальные TCP destinations (другие домены, IP, порты и также IP ATYP для
+  googlevideo) используют Worker-only маршрут и не обращаются к Decisions,
+  `gv-bad.txt` или direct connector.
+- PAC-сервер по умолчанию слушает `127.0.0.1:8089`: он направляет только
+  `googlevideo.com` и поддомены в SOCKS5, а остальное оставляет `DIRECT`.
+  `--pac-port 0` отключает только PAC listener, не SOCKS и его маршрутизацию.
+- При использовании браузера настройте PAC `http://127.0.0.1:8089/proxy.pac`.
+  Если задать браузеру SOCKS напрямую, браузерный трафик также пойдёт по SOCKS
+  policy. Для Chromium отключите QUIC, если нужен чистый TCP-тест.
+- HTTP CONNECT-мост для приложений, которые умеют только HTTP-прокси, по
+  умолчанию выключен (`--http-connect-port 0`). При включении он слушает только
+  loopback на адресе `--listen`; каждый `CONNECT host:port` открывает TCP к
+  локальному SOCKS5 и передаётся в существующую маршрутизацию. Direct fallback и
+  собственных правил маршрутизации у моста нет.
+
+### Параметры запуска
+
+Подставьте URL своего Worker и токен (не помещайте реальные секреты в логи,
 документацию или репозиторий):
 
 ```bat
@@ -96,17 +221,6 @@ python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token Y
 ```bat
 python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --pac-port 0
 ```
-
-HTTP CONNECT-мост на порту `18080` (приложения используют его как HTTP-прокси):
-
-```bat
-python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --http-connect-port 18080
-```
-
-Мост принимает только `CONNECT host:port` (`HTTP/1.0`/`HTTP/1.1`), обычные HTTP
-запросы получают `405 Method Not Allowed`, ошибки upstream — `502`/`403`/`504`.
-Диапазон портов `1..65535`; `0` выключает listener. Мост не ограничивает
-назначение портом 443: допустимость решает SOCKS5/Worker-политика.
 
 Проверка Worker/TLS-туннеля и справка:
 
@@ -147,6 +261,24 @@ listen = "127.0.0.1:1080"
 только списком «Последние события» в консольной таблице: `gv` оставляет события
 PAC, googlevideo и YouTube, `all` — все. Файл журнала фильтр не затрагивает.
 
+Клиентский listener `--listen` принимает только loopback IPv4/IPv6. Worker URL
+должен быть HTTPS; TLS-сертификаты проверяются стандартным SSL-контекстом.
+
+### HTTP CONNECT-мост
+
+HTTP CONNECT-мост на порту `18080` (приложения используют его как HTTP-прокси):
+
+```bat
+python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token YOUR_TOKEN --http-connect-port 18080
+```
+
+Мост принимает только `CONNECT host:port` (`HTTP/1.0`/`HTTP/1.1`), обычные HTTP
+запросы получают `405 Method Not Allowed`, ошибки upstream — `502`/`403`/`504`.
+Диапазон портов `1..65535`; `0` выключает listener. Мост не ограничивает
+назначение портом 443: допустимость решает SOCKS5/Worker-политика.
+
+### Консольная таблица
+
 Строки таблицы подгоняются под ширину окна: длинные строки состояния переносятся по разделителю `|`,
 строки узлов и событий обрезаются многоточием.
 Таблица показывает состояние всех listener'ов в шапке (SOCKS5, PAC, HTTP CONNECT
@@ -155,12 +287,10 @@ PAC, googlevideo и YouTube, `all` — все. Файл журнала филь�
 SOCKS5 включают только байты, уже прошедшие через SOCKS5; HTTP-мост считается
 отдельно (`bridge_up` / `bridge_down`), чтобы один поток не учитывался дважды.
 
-Клиентский listener `--listen` принимает только loopback IPv4/IPv6. Worker URL
-должен быть HTTPS; TLS-сертификаты проверяются стандартным SSL-контекстом.
+### Worker и ограничения доступа
 
-## Worker и ограничения доступа
 Порядок развёртывания `yt-proxy-worker.js` и настройки secret `TOKEN` — в разделе
-«Развёртывание Cloudflare Worker». Worker сохраняет маршруты `/ws`, `/gv/` и `/diag`.
+[«Как поднять Worker»](#cloudflare-worker-setup). Worker сохраняет маршруты `/ws`, `/gv/` и `/diag`.
 
 WebSocket TCP-маршрут:
 
@@ -202,7 +332,8 @@ smoke-test Worker не входит в локальные unit-тесты.
 отдельным HTTP-маршрутом userscript `gv-cf.user.js`; он не является маршрутом
 локального SOCKS5 клиента. Для `/diag` и `/gv/` сохраняется параметр `__k`.
 
-## Google Video решения и журнал
+### Google Video решения и журнал
+
 Файл `gv-bad.txt` (или `--force-file`) принудительно выбирает Worker только для
 Google Video host без manual route. Приоритет: manual `D/W`, force-file, живой
 TTL cache, автоматический Direct First. Dashboard позволяет выбрать `D`, `W`,
@@ -213,7 +344,8 @@ TTL cache, автоматический Direct First. Dashboard позволяе
 включают `SOCKS_ROUTE`, `PAC_POLICY`, `WORKER_REJECTED` и `SWITCH_TO_WORKER`.
 Не добавляйте в репозиторий `youtube-ws-proxy.toml`, `gv-bad.txt` или `*.log`.
 
-## Проверки и структура
+### Проверки и структура
+
 ```bat
 python -m py_compile youtube-ws-proxy.py
 python -m unittest discover -s tests -p "test_*.py"
@@ -223,7 +355,8 @@ node --check gv-cf.user.js
 
 `youtube-ws-proxy.py` — основной launcher. Код разделён в `ytws_client/` на CLI,
 routing, SOCKS/tunnel, decisions, Worker WebSocket, runtime, diagnostics,
-dashboard, подгонку строк под ширину консоли (`console_fit.py`) и подсказку первого запуска (`setup_help.py`). `--help` проверяет только CLI и не заменяет импорты,
+dashboard, подгонку строк под ширину консоли (`console_fit.py`) и подсказку первого запуска (`setup_help.py`).
+`--help` проверяет только CLI и не заменяет импорты,
 компиляцию модулей и тесты.
 
 HTTP CONNECT-мост реализован в `ytws_client/http_connect.py` (разбор запроса и
@@ -232,5 +365,6 @@ SOCKS5-клиент) и `ytws_client/http_connect_bridge.py` (listener и relay)
 Для сборки необязательного EXE установите PyInstaller и выполните
 `pyinstaller --onefile youtube-ws-proxy.py`.
 
+---
 
 Проект распространяется по [лицензии MIT](./LICENSE).
