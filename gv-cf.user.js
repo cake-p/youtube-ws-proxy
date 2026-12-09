@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         GV CF — googlevideo: напрямую, а недоступные узлы через Cloudflare Worker
 // @namespace    local.gvcf
-// @version      1.0.0
+// @version      1.0.1
 // @description  Браузерная часть youtube-ws-proxy: пробует узел googlevideo напрямую, при зависании или «обрезке» переключает на Worker (/gv/), показывает таблицу узлов
 // @match        https://*.youtube.com/*
 // @run-at       document-start

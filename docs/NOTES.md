@@ -2,7 +2,7 @@
 Known issues, legacy and audit status. Keep entries short. If the repository is
 public, do not include exploit-level detail here.
 
-Audit updated on 2026-12-09.
+Audit updated on 2026-12-09 (fixes applied: see Resolved findings).
 
 ## Resolved findings
 - **Worker DNS validation.** Outbound `SocketInfo.remoteAddress` is the input
@@ -17,12 +17,24 @@ Audit updated on 2026-12-09.
   `curl.exe` and a placeholder token.
 - **Userscript console exposure.** `window.gvCf.cfg` exports only `MODE` and
   whether `WORKER` is configured; it no longer exposes `CFG` or `TOKEN`.
+- **`run_pair` cut live tunnels.** Both pumps were cancelled after
+  `2 * drain_timeout` (~60 s) even while active, which also affected the HTTP
+  CONNECT bridge. The first wait now has no timeout; `drain_timeout` applies only
+  to the peer's drain. Regression test: `test_active_tunnel_outlives_drain_timeout`.
+- **Worker deny list.** The `::ffff:0:0/96` entry never parsed and matched nothing,
+  so IPv4-mapped addresses were not denied. The entry is fixed, mapped addresses
+  are also checked through the IPv4 rules, NAT64 (`64:ff9b::/96`) and 6to4
+  (`2002::/16`) are denied, and an unparsable entry now fails loudly at load.
+- **Userscript console API.** `window.gvCf.cfg` no longer exports `CFG`/`TOKEN`.
+- **Loopback check on Python 3.12.** `is_loopback_bind` now accepts IPv4-mapped
+  loopback (`::ffff:127.0.0.1`), which `ipaddress` only treats as loopback on 3.13+.
 
 ## Open findings
-1. **Userscript token exposure.** The userscript token remains visible in its
-   own code/configuration and is included in Worker query parameters. Treat it
-   as exposed to page scripts and avoid reusing a credential whose exposure
-   would grant broader access.
+1. **Userscript token exposure.** The token is part of the Worker request URL
+   (`__k`), so page scripts on youtube.com can still observe it (for example
+   through resource timing). Treat the userscript token as visible to page
+   scripts and avoid reusing a credential whose exposure would grant broader
+   access. Fully fixing this needs `GM_xmlhttpRequest` or header-based auth.
 2. **Userscript XHR has no route fallback or outcome accounting.** It registers
    `loadend` only; network `error`, `timeout` and `abort` are not distinguished,
    and a stalled direct XHR is not replayed through the Worker. (`gv-cf.user.js`)
@@ -42,7 +54,8 @@ Audit updated on 2026-12-09.
    measures `open_connection(host, 443)` end-to-end.
 7. **Coverage gaps:** no automated Worker/userscript tests; no direct tests for
     SOCKS `--listen` default/rejection, `/diag` parsing, or stale-node cleanup.
-    The Worker and userscript checks below are syntax-only, not runtime tests.
+    The Worker and userscript checks below are syntax-only, not runtime tests;
+    the Worker deny list was only checked by hand in Node, without a test file.
 
 ## Latest verification
 - Audit run on 2026-12-09. Documentation, local ignored configuration and
@@ -50,7 +63,7 @@ Audit updated on 2026-12-09.
 - `python -m compileall -q ytws_client`, `python -m py_compile youtube-ws-proxy.py`,
   `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
-  121 tests. Worker DNS resolver and `/ws` route also passed local mocked Node
+  122 tests (Python 3.12). Worker DNS resolver and `/ws` route also passed local mocked Node
   smoke tests (A/AAAA parsing, allowlist, private-IP rejection, pinned-IP connect).
   These mocks do not replace a live Cloudflare Worker test. The suite passes after
   restoring the default `http_connect_port = 0`

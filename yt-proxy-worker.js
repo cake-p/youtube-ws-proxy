@@ -16,7 +16,7 @@
 
 import { connect } from "cloudflare:sockets";
 
-const VERSION = "2.1";
+const VERSION = "2.2";
 const PLACEHOLDER = "CHANGE_ME_LONG_RANDOM_STRING";
 const TOKEN_FALLBACK = PLACEHOLDER;
 

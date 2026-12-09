@@ -127,7 +127,8 @@ WebSocket TCP-маршрут:
 защищён `TOKEN`, который нужно хранить в секрете.
 IP назначения запрещены по умолчанию: задайте непустую переменную
 `TCP_IP_CIDRS` только с необходимыми IPv4/IPv6 CIDR. Private, loopback,
-link-local, reserved и internal адреса запрещены независимо от CIDR.
+link-local, reserved и internal адреса запрещены независимо от CIDR; то же
+относится к IPv4-mapped IPv6, NAT64 (`64:ff9b::/96`) и 6to4 (`2002::/16`).
 Для DNS-имён Worker получает A и AAAA через Cloudflare DNS-over-HTTPS,
 проверяет все полученные адреса и устанавливает TCP-соединение с выбранным
 проверенным IP (DNS pinning). Даже при разрешении всех DNS-имён IP назначения
@@ -164,6 +165,7 @@ TTL cache, автоматический Direct First. Dashboard позволяе
 python -m py_compile youtube-ws-proxy.py
 python -m unittest discover -s tests -p "test_*.py"
 node --check yt-proxy-worker.js
+node --check gv-cf.user.js
 ```
 
 `youtube-ws-proxy.py` — основной launcher. Код разделён в `ytws_client/` на CLI,
