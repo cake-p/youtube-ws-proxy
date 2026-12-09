@@ -35,6 +35,8 @@ Read this first. Open only the files the task needs.
 | `ytws_client/dashboard.py` | Table, keys, ping |
 | `ytws_client/diagnostics.py` | `--check`, `worker_health` |
 | `ytws_client/policy.py` | Re-exports routing functions for tests |
+| `ytws_client/http_connect.py` | HTTP CONNECT config and loopback validation |
+| `ytws_client/http_connect_bridge.py` | Loopback HTTP CONNECT listener and tunneling |
 | `yt-proxy-worker.js` | Worker: `/ws` (TCP relay), `/gv/` (HTTP), `/diag` |
 | `gv-cf.user.js` | Userscript: `/gv/`, `/diag` |
 | `tests/` | `unittest` suite |
@@ -104,18 +106,29 @@ Tunnels
 - Wrap `transport.abort()` / `close()` in `try/except` (double close).
 - `run_pair` directions finish independently: bounded drain, EOF via
   `write_eof()`. Do not return to immediate cancel.
+- `run_pair` must not impose a timeout on the first completed direction; use
+  `drain_timeout` only after one direction has completed and while its peer drains.
+- A live direction must outlive `drain_timeout` if the peer remains active.
 
 Security
 - Worker URL is HTTPS only; TLS verification stays on. The client forwards
   encrypted bytes only and never replaces or decrypts certificates.
 - `--listen` accepts loopback only.
+- HTTP CONNECT bind validation must accept IPv4-mapped loopback addresses
+  (`::ffff:127.0.0.0/104`) and reject every non-loopback bind.
 - Worker: every route except `/` passes `gate()`. `/ws` accepts valid DNS names
   and connects only to validated public A/AAAA results; literal IPs require a
   non-empty `TCP_IP_CIDRS` (empty = all IPs denied; deny ranges always win).
   No `101` before `socket.opened` succeeds. `/gv/` query is not re-encoded;
   client cookies are never forwarded.
+- Worker deny-list parsing must fail loudly on invalid entries. IPv4-mapped IPv6
+  addresses must also be checked through the IPv4 deny rules; deny 6to4,
+  Teredo and other transition ranges explicitly.
 - Userscript: no `innerHTML` (Trusted Types); `localStorage` keys `gvcf.v1`,
   `gvcf.mode` need a migration before renaming; `WORKER`/`TOKEN` stay placeholders.
+- Userscript console API must not export `CFG` or `TOKEN`; expose only
+  non-secret configuration and operational state. With `@grant none`, page
+  scripts can read `window.gvCf`.
 
 ## Tests
 

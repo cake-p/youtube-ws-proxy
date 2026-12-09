@@ -131,10 +131,10 @@ async def run_pair(*coros, **kwargs):
             elif isinstance(error, (ConnectionError, OSError, asyncio.IncompleteReadError)): vlog("обрыв соединения:", err_text(error))
             else: log("ошибка в туннеле:", err_text(error))
     try:
-        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=drain_timeout)
+        done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
         collect(done)
         if pending:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED, timeout=drain_timeout)
+            done, pending = await asyncio.wait(pending, timeout=drain_timeout)
             collect(done)
     finally:
         for task in tasks:

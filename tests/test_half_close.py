@@ -57,6 +57,28 @@ class RunPairHalfCloseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results, ["eof"])
         self.assertTrue(cancelled.is_set())
 
+    async def test_active_tunnel_outlives_drain_timeout(self):
+        # Regression: run_pair used to cancel both live directions after 2 * drain_timeout.
+        release = asyncio.Event()
+        cancelled = []
+
+        async def direction(name):
+            try:
+                await release.wait()
+                return name
+            except asyncio.CancelledError:
+                cancelled.append(name)
+                raise
+
+        task = asyncio.ensure_future(client.run_pair(
+            direction("up"), direction("down"), drain_timeout=0.01))
+        await asyncio.sleep(0.1)
+        self.assertFalse(task.done())
+        self.assertEqual(cancelled, [])
+        release.set()
+        results = await asyncio.wait_for(task, 1.0)
+        self.assertCountEqual(results, ["up", "down"])
+
     async def test_tcp_write_eof_allows_server_response_to_drain(self):
         class MockWriter:
             def __init__(self):

@@ -533,8 +533,9 @@
   addEventListener('keydown', function (e) { if (e.altKey && e.shiftKey && e.code === 'KeyG') toggle(); });
 
   // ===================== консольный API =====================
+  // CFG holds TOKEN; with @grant none any page script can read window.gvCf, so never export it.
   window.gvCf = {
-    cfg: CFG,
+    cfg: Object.freeze({ MODE: CFG.MODE, WORKER_SET: !/NAME\.SUBDOMAIN/.test(CFG.WORKER) }),
     nodes: NODES,
     lines: lines,
     report: function () { console.log(lines().join('\n')); },

@@ -227,15 +227,23 @@ const DENIED_IP_CIDRS = [
   "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
   "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16",
   "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
-  "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b:1::/48", "100::/64", "2001::/23",
+  "::/128", "::1/128", "::ffff:0.0.0.0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100::/64", "2001::/23",
   "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
 ].map((value) => {
   const [address, prefix] = value.split("/");
-  return { ...parseIp(address), prefix: Number(prefix) };
+  const ip = parseIp(address);
+  // Fail loudly: an unparsable entry would silently never match.
+  if (!ip) throw new Error("invalid DENIED_IP_CIDRS entry: " + value);
+  return { ...ip, prefix: Number(prefix) };
 });
 
 // Deny rules always take precedence over explicit IP allowlist entries.
 function ipDenied(ip) {
+  // IPv4-mapped IPv6: also check the embedded IPv4 against the IPv4 rules.
+  const w = ip.words;
+  if (ip.family === 6 && w.slice(0, 5).every((x) => x === 0) && w[5] === 0xffff) {
+    if (ipDenied({ family: 4, words: [w[6] >> 8, w[6] & 255, w[7] >> 8, w[7] & 255] })) return true;
+  }
   for (const cidr of DENIED_IP_CIDRS) {
     if (cidrContains(cidr, ip)) return true;
   }

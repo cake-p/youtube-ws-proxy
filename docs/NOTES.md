@@ -15,12 +15,14 @@ Audit updated on 2026-12-09.
 
 - **Diagnostic curl check.** README documents a safe `/diag` request using
   `curl.exe` and a placeholder token.
+- **Userscript console exposure.** `window.gvCf.cfg` exports only `MODE` and
+  whether `WORKER` is configured; it no longer exposes `CFG` or `TOKEN`.
 
 ## Open findings
-1. **Userscript token exposure.** `window.gvCf.cfg` exposes the whole `CFG`,
-   including `TOKEN`. The token is also included in Worker query parameters.
-   Treat the userscript token as visible to page scripts and avoid reusing a
-   credential whose exposure would grant broader access.
+1. **Userscript token exposure.** The userscript token remains visible in its
+   own code/configuration and is included in Worker query parameters. Treat it
+   as exposed to page scripts and avoid reusing a credential whose exposure
+   would grant broader access.
 2. **Userscript XHR has no route fallback or outcome accounting.** It registers
    `loadend` only; network `error`, `timeout` and `abort` are not distinguished,
    and a stalled direct XHR is not replayed through the Worker. (`gv-cf.user.js`)

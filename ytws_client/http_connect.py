@@ -39,9 +39,14 @@ class HttpConnectConfig:
 
 def is_loopback_bind(host):
     try:
-        return ipaddress.ip_address(str(host).split("%", 1)[0]).is_loopback
+        address = ipaddress.ip_address(str(host).split("%", 1)[0])
     except ValueError:
         return False
+    if address.is_loopback:
+        return True
+    # Python < 3.13 does not treat IPv4-mapped loopback (::ffff:127.0.0.1) as loopback.
+    mapped = getattr(address, "ipv4_mapped", None)
+    return bool(mapped is not None and mapped.is_loopback)
 
 
 def normalize_host(host):
