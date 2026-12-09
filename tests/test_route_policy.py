@@ -46,10 +46,9 @@ class RoutePolicyTests(unittest.TestCase):
                 self.assertEqual(client.select_socks_route(host, port, atyp), "worker")
 
     def test_pac_matches_only_googlevideo_and_otherwise_direct(self):
-        pac = client.make_pac(["example.org"], "127.0.0.1", 1080)
+        pac = client.make_pac("127.0.0.1", 1080)
         self.assertIn('host == "googlevideo.com"', pac)
         self.assertIn('dnsDomainIs(host, ".googlevideo.com")', pac)
-        self.assertNotIn("example.org", pac)
         self.assertIn('return "DIRECT"', pac)
         self.assertNotIn("; DIRECT", pac.splitlines()[2])
 

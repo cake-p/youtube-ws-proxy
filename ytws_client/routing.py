@@ -20,7 +20,7 @@ def select_socks_route(host, port, atyp):
         return "googlevideo-auto"
     return "worker"
 
-def make_pac(domains, host, port):
+def make_pac(host, port):
     if ":" in host and not host.startswith("["):
         host = "[%s]" % host
     proxy = "SOCKS5 %s:%d" % (host, port)

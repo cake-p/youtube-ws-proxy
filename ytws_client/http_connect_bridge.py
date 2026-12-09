@@ -19,7 +19,7 @@ from .runtime import err_text, log, vlog
 
 def connect_failure(error):
     """Map a pre-tunnel failure to an HTTP status without leaking the tunnel."""
-    if isinstance(error, asyncio.TimeoutError):
+    if isinstance(error, TimeoutError):
         return ProxyRequestError(504, "Gateway Timeout", "upstream SOCKS5 connection timed out")
     if isinstance(error, Socks5ConnectError):
         if error.reply == 2:
@@ -98,7 +98,7 @@ class HttpConnectBridge:
                     self.config.connect_timeout)
                 await socks5_connect(socks_reader, socks_writer, host, atyp, port,
                                      timeout=self.config.handshake_timeout)
-            except (asyncio.TimeoutError, ConnectionError, OSError) as error:
+            except (TimeoutError, ConnectionError, OSError) as error:
                 raise connect_failure(error)
             # The 200 goes out before the pumps start, so no tunnel byte precedes it.
             client_writer.write(connect_established_bytes())

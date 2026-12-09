@@ -21,7 +21,6 @@ EVENTS = collections.deque(maxlen=10)
 EVENT_SCOPES = ("all", "gv")
 EVENTS_SCOPE = "all"
 NODES = {}
-DOMAINS = ["googlevideo.com"]
 # Version is shared with the WebSocket handshake implementation.
 VERSION = "1.0"
 ELOG = None
@@ -70,7 +69,7 @@ def vlog(*parts):
 
 def new_node_stats():
     return {"path": "?", "active": 0, "conns": 0, "up": 0, "down": 0, "fails": 0,
-            "last_up": 0.0, "last_down": 0.0, "last": 0.0, "ttfb": None,
+            "last_down": 0.0, "last": 0.0, "ttfb": None,
             "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None,
             "ping_ms": None, "ping_state": "--", "ping_task": None, "ping_next": 0.0}
 
@@ -130,11 +129,6 @@ def err_text(error):
     message = str(error)
     return "%s: %s" % (type(error).__name__, message) if message else type(error).__name__
 
-def _bg(coro):
-    task = asyncio.ensure_future(coro)
-    _BG.add(task)
-    task.add_done_callback(_BG.discard)
-
 async def resolve_ips(host):
     try:
         records = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, 443, type=socket.SOCK_STREAM), 3)
@@ -181,7 +175,7 @@ def emit(cfg, kind, host, ip=None, nd=None, cx=None, t_start=None, brief=False, 
     else:
         async def resolve_and_write():
             write(await resolve_ips(host), "dns")
-        task = asyncio.ensure_future(resolve_and_write())
+        task = asyncio.create_task(resolve_and_write())
         _BG.add(task)
         task.add_done_callback(_BG.discard)
 

@@ -3,10 +3,12 @@
 import asyncio
 import os
 import queue
+import shutil
 import sys
 import threading
 import time
 from . import runtime as rt
+from .console_fit import clip_line, wrap_line
 from .routing import matches_googlevideo
 from .runtime import NODES, STATS, EVENTS, vlog
 
@@ -21,6 +23,23 @@ DASH_HOSTS = []
 KEY_QUEUE = queue.Queue()
 KEY_READER_STARTED = False
 
+# Cyrillic letters (RU/UK/BE) share physical keys with the Latin letters bound below.
+# Only those bindings are mapped: the table is meant for the dashboard keys, not as a transliteration.
+LAYOUT_KEYS = {"ф": "a", "в": "d", "ц": "w", "з": "p"}
+EXTENDED_KEYS = {"H": "up", "P": "down"}
+
+def normalize_key(char):
+    """Lower-case a typed character and map non-Latin layout letters to the dashboard keys."""
+    lowered = char.lower()
+    return LAYOUT_KEYS.get(lowered, lowered)
+
+def read_key(getwch):
+    """Read one key press via `getwch` (msvcrt.getwch); return a dashboard key name or None."""
+    char = getwch()
+    if char in ("\x00", "\xe0"):
+        return EXTENDED_KEYS.get(getwch())
+    return normalize_key(char) if char else None
+
 _speed_t = [None]
 def update_speeds(now):
     previous = _speed_t[0]; _speed_t[0] = now
@@ -30,7 +49,7 @@ def update_speeds(now):
         stats["speed"] = (stats["down"] - stats["prev_down"]) / 1024.0 / elapsed
         stats["prev_down"] = stats["down"]
 
-def render_dashboard(cfg, color=True, now=None):
+def render_dashboard(cfg, color=True, now=None, width=None):
     global DASH_HOSTS, SELECTED_HOST
     now = time.monotonic() if now is None else now
     def C(code, text): return ("\x1b[%sm%s\x1b[0m" % (code, text)) if color else text
@@ -67,13 +86,17 @@ def render_dashboard(cfg, color=True, now=None):
         ("http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port)) if cfg.pac_port else "выкл",
         ("http://%s:%d" % (cfg.listen_host, bridge_port)) if cfg.http_connect_port else "выкл",
         cfg.w_host)
-    lines = [C("1", header),
-             "Worker: " + C("32" if cfg.worker_state.startswith("OK") else "31;1", cfg.worker_state), bridge_line(cfg)] + [
+    top = [C("1", header),
+           "Worker: " + C("32" if cfg.worker_state.startswith("OK") else "31;1", cfg.worker_state), bridge_line(cfg)] + [
              "Узлов в таблице: %d | Соединений: %d | Прямой: %d | Через Worker: %d | Переключений: %d | Обрезаний: %d | Сбоев Worker: %d | ↓ %.1f МБ  ↑ %.1f МБ" %
              (len(rows), active, STATS["direct"], STATS["worker"], STATS["switched"], STATS["stalls"], STATS["failed"], STATS["down"] / 1048576.0, STATS["up"] / 1048576.0),
              "Трафик: прямой ↓ %.1f МБ  ↑ %.1f МБ | Worker ↓ %.1f МБ  ↑ %.1f МБ" %
              (STATS["direct_down"] / 1048576.0, STATS["direct_up"] / 1048576.0,
-              STATS["worker_down"] / 1048576.0, STATS["worker_up"] / 1048576.0), "",
+              STATS["worker_down"] / 1048576.0, STATS["worker_up"] / 1048576.0)]
+    if width:
+        # Info lines carry " | " separators: wrap them there so no figure is cut off.
+        top = [piece for line in top for piece in wrap_line(line, width)]
+    lines = top + ["",
              "Узел".ljust(30) + "Путь".ljust(8) + "Ping".rjust(8) + "Соед".rjust(5) + "↓КБ/с".rjust(9) + "↓МБ".rjust(8) + "↑КБ".rjust(8) + "TTFB".rjust(8) + "Сбои".rjust(6) + "  Состояние"]
     if not rows: lines.append(C("90", "Пока нет соединений с googlevideo. Запусти видео на YouTube."))
     for active_count, speed, _, host, stats, path, state, color_code in rows:
@@ -84,8 +107,10 @@ def render_dashboard(cfg, color=True, now=None):
         line = short.ljust(30) + (path + manual).ljust(8) + ping.rjust(8) + str(active_count).rjust(5) + ("%.0f" % speed).rjust(9) + ("%.1f" % (stats["down"] / 1048576.0)).rjust(8) + ("%.0f" % (stats["up"] / 1024.0)).rjust(8) + ttfb.rjust(8) + str(stats["fails"]).rjust(6) + "  "
         if host == SELECTED_HOST: line = C("7", line)
         lines.append(line + C(color_code, state))
-    lines.extend(["", C("90", "↑/↓ выбрать | D — direct | W — Worker | A — автомат | P — обновить прямой TCP ping | -- = ещё не измерялся | Ctrl+C — выход")])
+    hint = C("90", "↑/↓ выбрать | D — direct | W — Worker | A — автомат | P — обновить прямой TCP ping | -- = ещё не измерялся | Ctrl+C — выход")
+    lines.extend([""] + (wrap_line(hint, width) if width else [hint]))
     if EVENTS: lines.extend(["", "Последние события (%s):" % events_scope_label()] + ["  " + event for event in EVENTS])
+    if width: lines = [clip_line(line, width) for line in lines]
     return lines
 
 def events_scope_label():
@@ -135,12 +160,9 @@ def start_key_reader():
     KEY_READER_STARTED = True
     def read_keys():
         while True:
-            key = msvcrt.getch()
-            if key in (b"\x00", b"\xe0"):
-                extended = msvcrt.getch(); KEY_QUEUE.put({b"H": "up", b"P": "down"}.get(extended))
-            elif key:
-                try: KEY_QUEUE.put(key.decode("ascii").lower())
-                except UnicodeDecodeError: pass
+            key = read_key(msvcrt.getwch)
+            if key:
+                KEY_QUEUE.put(key)
     threading.Thread(target=read_keys, daemon=True).start()
 
 async def handle_dashboard_key(cfg, key):
@@ -163,7 +185,7 @@ async def handle_dashboard_key(cfg, key):
     elif key == "p":
         stats = rt.node(host); stats["ping_next"] = time.monotonic() + 30
         task = stats.get("ping_task")
-        if task is None or task.done(): stats["ping_task"] = asyncio.ensure_future(ping_node(host, stats))
+        if task is None or task.done(): stats["ping_task"] = asyncio.create_task(ping_node(host, stats))
 
 async def dashboard(cfg, color):
     sys.stdout.write("\x1b[2J"); start_key_reader(); last_render = 0.0
@@ -177,9 +199,11 @@ async def dashboard(cfg, color):
             now = time.monotonic()
             for host in DASH_HOSTS:
                 stats = rt.node(host); task = stats.get("ping_task")
-                if now >= stats.get("ping_next", 0.0) and (task is None or task.done()): stats["ping_task"] = asyncio.ensure_future(ping_node(host, stats))
+                if now >= stats.get("ping_next", 0.0) and (task is None or task.done()): stats["ping_task"] = asyncio.create_task(ping_node(host, stats))
             if not got_key and now - last_render < cfg.dash_interval: continue
             last_render = now; update_speeds(now)
-            sys.stdout.write("\x1b[H" + "".join(line + "\x1b[K\n" for line in render_dashboard(cfg, color)) + "\x1b[J"); sys.stdout.flush()
+            # One column is left free: writing into the last column makes some Windows consoles wrap early.
+            width = shutil.get_terminal_size((100, 30)).columns - 1
+            sys.stdout.write("\x1b[H" + "".join(line + "\x1b[K\n" for line in render_dashboard(cfg, color, width=width)) + "\x1b[J"); sys.stdout.flush()
         except asyncio.CancelledError: raise
         except Exception as error: EVENTS.append("ошибка таблицы: %r" % (error,))

@@ -114,12 +114,12 @@ class WebSocket:
         try:
             self.w.write(self._frame(0x8, struct.pack(">H", 1000)))
             await asyncio.wait_for(self.w.drain(), 2)
-        except (ConnectionError, OSError, asyncio.TimeoutError):
+        except (ConnectionError, OSError, TimeoutError):
             pass
         self.w.close()
         wait_closed = getattr(self.w, "wait_closed", None)
         if wait_closed is not None:
             try:
                 await asyncio.wait_for(wait_closed(), 2)
-            except (ConnectionError, OSError, asyncio.TimeoutError):
+            except (ConnectionError, OSError, TimeoutError):
                 pass

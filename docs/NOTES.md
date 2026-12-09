@@ -29,6 +29,21 @@ Audit updated on 2026-12-09 (fixes applied: see Resolved findings).
 - **Loopback check on Python 3.12.** `is_loopback_bind` now accepts IPv4-mapped
   loopback (`::ffff:127.0.0.1`), which `ipaddress` only treats as loopback on 3.13+.
 
+- **Legacy code removed.** `--domains`, `--no-fallback` (`cfg.domains`, `cfg.fallback`,
+  `make_pac`'s ignored `domains` argument, `runtime.DOMAINS`), `policy.py`, `websocket.py`
+  and the `LegacyWebSocket`/`legacy_mask`/`matches` aliases, unused `nd["last_up"]`,
+  `cx["last_down_t"]`, `via_worker`'s `t_start`.
+- **Python 3.8-era leftovers removed.** The target is Python 3.12: `asyncio.TimeoutError` (an alias of
+  `TimeoutError` since 3.11) became `TimeoutError`, `asyncio.ensure_future` on coroutines became
+  `asyncio.create_task`, the unused `_bg` helper and the `coding:` line in the launcher are gone.
+  The IPv4-mapped loopback check in `http_connect.py` is intentionally kept (needed on 3.12).
+- **Dashboard keys on non-English layouts.** Keys are read with `msvcrt.getwch` and
+  Cyrillic `в ц ф з` map to `d w a p` (`LAYOUT_KEYS`). Other non-Latin layouts are not covered.
+- **Console overflow.** `render_dashboard(width=...)` wraps info lines at ` | ` and clips
+  table/event rows (`console_fit.py`). Height overflow (more rows than the window) is not handled.
+- **First run.** A missing `--worker`/`--token` raises `ConfigurationError` with a README pointer
+  and two generated example tokens (`setup_help.py`).
+
 ## Open findings
 1. **Userscript token exposure.** The token is part of the Worker request URL
    (`__k`), so page scripts on youtube.com can still observe it (for example
@@ -63,7 +78,7 @@ Audit updated on 2026-12-09 (fixes applied: see Resolved findings).
 - `python -m compileall -q ytws_client`, `python -m py_compile youtube-ws-proxy.py`,
   `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
-  122 tests (Python 3.12). Worker DNS resolver and `/ws` route also passed local mocked Node
+  149 tests (Python 3.12). Worker DNS resolver and `/ws` route also passed local mocked Node
   smoke tests (A/AAAA parsing, allowlist, private-IP rejection, pinned-IP connect).
   These mocks do not replace a live Cloudflare Worker test. The suite passes after
   restoring the default `http_connect_port = 0`
@@ -77,15 +92,14 @@ Audit updated on 2026-12-09 (fixes applied: see Resolved findings).
   The previous note claiming a filename mismatch was incorrect and is removed.
 - Not verified: live Cloudflare Worker deployment / DNS-over-HTTPS behavior in
   Workers, browser behavior (PAC/SOCKS5, QUIC off), userscript in a browser,
-  Windows console key handling (`msvcrt`).
+  Windows console key handling (`msvcrt`) and
+  wrapping in a real console window.
 
 ## Legacy and cleanup candidates
-- `--domains` and `--no-fallback` remain compatibility options. `--domains`
-  does not affect routing or PAC (`make_pac` ignores it); `cfg.fallback` is only
-  logged.
-- Apparently unused state: `nd["last_up"]`, `cx["last_down_t"]`, and
-  `via_worker`'s `t_start` parameter. `Cfg` is an empty class; node/connection
-  state uses string-key dicts; `render_dashboard` mutates module globals.
+- `Cfg` is an empty class; node/connection state uses string-key dicts;
+  `render_dashboard` mutates module globals.
+- Worker `/ws` still defaults a missing `port` to 443 for old clients. Removing
+  it changes the `/ws` protocol: ask first.
 - `proxy.py` is about 400 lines and `handle_gv` about 100. Possible future
   splits: SOCKS parsing, tunnel pumps, Google Video handlers. Only split when
   requested.

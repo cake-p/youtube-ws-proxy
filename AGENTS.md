@@ -32,10 +32,11 @@ Read this first. Open only the files the task needs.
 | `ytws_client/decisions.py` | `Decisions`: manual > force-file > TTL cache |
 | `ytws_client/worker_ws.py` | RFC 6455 client |
 | `ytws_client/runtime.py` | `STATS`, `NODES`, `log`, `EventLog`, `emit` |
-| `ytws_client/dashboard.py` | Table, keys, ping |
+| `ytws_client/dashboard.py` | Table, keys (`normalize_key`, `read_key`), ping |
 | `ytws_client/diagnostics.py` | `--check`, `worker_health` |
 | `ytws_client/http_connect.py`, `http_connect_bridge.py` | CONNECT parsing, loopback validation, listener, relay |
-| `ytws_client/policy.py`, `websocket.py` | Re-exports (tests, compatibility) |
+| `ytws_client/console_fit.py` | Pure: `clip_line`, `wrap_line` (ANSI-aware fit to console width) |
+| `ytws_client/setup_help.py` | First-run hint: README pointer, `generate_tokens` |
 | `yt-proxy-worker.js` | Worker: `/ws` (TCP relay), `/gv/` (HTTP), `/diag` |
 | `gv-cf.user.js` | Userscript: `/gv/`, `/diag` |
 | `tests/` | `unittest` suite |
@@ -80,6 +81,8 @@ python youtube-ws-proxy.py --worker https://NAME.SUBDOMAIN.workers.dev --token T
 - Do not swallow exceptions in network paths. `run_pair` logs unexpected
   errors; ordinary disconnects only with `-v`. `EventLog.event` is the one
   intentional exception.
+- Dashboard keys are read with `msvcrt.getwch`; a new key binding must be a Latin letter and, if it should work on
+  Cyrillic layouts, get an entry in `LAYOUT_KEYS`. New dashboard lines must fit `width` (see `console_fit`).
 - A new CLI argument must also work from `youtube-ws-proxy.toml` (keys: `-` -> `_`
   via `set_defaults`), be documented in `README.md` and covered by a test.
 

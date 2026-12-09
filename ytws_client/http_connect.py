@@ -158,7 +158,7 @@ async def read_connect_request(reader, timeout=10.0):
         raw = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout)
     except asyncio.LimitOverrunError:
         raise ProxyRequestError(431, "Request Header Fields Too Large", "headers too large")
-    except asyncio.TimeoutError:
+    except TimeoutError:
         raise ProxyRequestError(408, "Request Timeout", "timed out waiting for CONNECT headers")
     except (asyncio.IncompleteReadError, ConnectionError):
         raise ProxyRequestError(400, "Bad Request", "connection closed before headers completed")
@@ -240,7 +240,7 @@ async def socks5_connect(reader, writer, host, atyp, port, timeout=10.0):
     """No-auth SOCKS5 CONNECT on an open connection to the local SOCKS5 listener.
 
     Raises Socks5ConnectError for a non-zero reply, ConnectionError for a malformed
-    handshake or EOF, and asyncio.TimeoutError when the exchange stalls.
+    handshake or EOF, and TimeoutError when the exchange stalls.
     """
     async def exchange():
         writer.write(b"\x05\x01\x00")

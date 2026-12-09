@@ -70,7 +70,6 @@ def server_chunk(nd, cx, path, size, now):
         if cx.get("t_up") is not None:
             nd["ttfb"] = (now - cx["t_up"]) * 1000
     cx["down"] = cx.get("down", 0) + size
-    cx["last_down_t"] = now
     nd["maxd"][path] = max(cx["down"], nd["maxd"].get(path, 0))
 
 def note_cut(cfg, host, nd, path, cx, other):
@@ -90,7 +89,7 @@ async def pump_tcp_to_ws(reader, ws, nd, cx):
         if not data: return
         now = time.monotonic()
         STATS["up"] += len(data); STATS["worker_up"] += len(data); nd["up"] += len(data)
-        nd["last_up"] = nd["last"] = now
+        nd["last"] = now
         client_chunk(cx, len(data), now)
         await ws.send(data)
 
@@ -121,7 +120,7 @@ async def pump_tcp_to_tcp(reader, writer, key):
 async def run_pair(*coros, **kwargs):
     drain_timeout = kwargs.pop("drain_timeout", DRAIN_TIMEOUT)
     if kwargs: raise TypeError("неизвестный параметр run_pair")
-    tasks = [asyncio.ensure_future(coro) for coro in coros]
+    tasks = [asyncio.create_task(coro) for coro in coros]
     results, pending = [], set(tasks)
     def collect(done):
         for task in done:
@@ -161,7 +160,7 @@ async def reply_ok(writer, ws=None, rw=None):
                 vlog("ошибка закрытия direct до SOCKS_OK:", err_text(error))
         raise
 
-async def via_worker(cfg, reader, writer, ws, host, nd, first=b"", t_start=None):
+async def via_worker(cfg, reader, writer, ws, host, nd, first=b""):
     cx = {"t0": time.monotonic()}; nd["cx"].append(cx)
     try:
         if first:
@@ -187,7 +186,7 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
             except (ConnectionError, OSError): return "client_error"
             if not data: return "client_eof"
             now = time.monotonic(); STATS["up"] += len(data); STATS["direct_up"] += len(data); nd["up"] += len(data)
-            nd["last_up"] = nd["last"] = now; client_chunk(cx, len(data), now)
+            nd["last"] = now; client_chunk(cx, len(data), now)
             if not first_down.is_set():
                 if len(buffered) + len(data) <= REPLAY_MAX: buffered.extend(data)
                 else: cx["replay_overflow"] = True
@@ -213,9 +212,9 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
         await up_started.wait()
         if first_down.is_set(): return "ok"
         try: await asyncio.wait_for(first_down.wait(), cfg.direct_timeout); return "ok"
-        except asyncio.TimeoutError: return "timeout"
+        except TimeoutError: return "timeout"
 
-    tasks = [asyncio.ensure_future(coro) for coro in (up(), down(), watchdog())]
+    tasks = [asyncio.create_task(coro) for coro in (up(), down(), watchdog())]
     up_task, down_task, watch_task = tasks; pending = set(tasks); mode = "ok"
     try:
         while pending and mode == "ok":
@@ -272,13 +271,13 @@ async def handle_gv(cfg, reader, writer, host):
         ws = await try_open_ws(cfg, host)
         if ws is not None:
             await reply_ok(writer, ws=ws)
-            await via_worker(cfg, reader, writer, ws, host, nd, t_start=started); return
+            await via_worker(cfg, reader, writer, ws, host, nd); return
         writer.write(socks_err(4)); await writer.drain(); return
     if decision is None and host in cfg.dec.forced:
         ws = await try_open_ws(cfg, host)
         if ws is not None:
             await reply_ok(writer, ws=ws)
-            await via_worker(cfg, reader, writer, ws, host, nd, t_start=started)
+            await via_worker(cfg, reader, writer, ws, host, nd)
             return
         writer.write(socks_err(4)); await writer.drain(); return
     if decision == "direct" and cfg.dec.is_manual(host):
@@ -313,7 +312,7 @@ async def handle_gv(cfg, reader, writer, host):
         if ws is None:
             writer.write(socks_err(4)); await writer.drain(); return
         cfg.dec.set(host, "worker"); STATS["switched"] += 1
-        await reply_ok(writer, ws=ws); await via_worker(cfg, reader, writer, ws, host, nd, t_start=started); return
+        await reply_ok(writer, ws=ws); await via_worker(cfg, reader, writer, ws, host, nd); return
     peer = rw.get_extra_info("peername"); peer_ip = peer[0] if peer else None
     await reply_ok(writer, rw=rw); STATS["active"] += 1; nd["active"] += 1
     try: mode, first, cx = await race_direct(cfg, reader, writer, rr, rw, nd)
@@ -356,7 +355,7 @@ async def handle_gv(cfg, reader, writer, host):
         except Exception: pass
         return
     cfg.dec.set(host, "worker"); STATS["switched"] += 1
-    await via_worker(cfg, reader, writer, ws, host, nd, first, t_start=started)
+    await via_worker(cfg, reader, writer, ws, host, nd, first)
 
 async def handle_socks(cfg, reader, writer):
     try:

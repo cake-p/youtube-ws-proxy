@@ -14,11 +14,12 @@ from .http_connect import HttpConnectConfig, validate_bridge_port
 from .http_connect_bridge import HttpConnectBridge
 from .decisions import Decisions
 from . import runtime as rt
-from .runtime import EventLog, STATS, NODES, log, DOMAINS, VERSION
+from .runtime import EventLog, STATS, NODES, log, VERSION
 from .proxy import handle_socks
 from .routing import make_pac
 from .dashboard import dashboard, render_dashboard, update_speeds, bridge_line
 from .diagnostics import run_check, worker_health
+from .setup_help import missing_setup_message
 
 
 async def handle_pac(pac, reader, writer):
@@ -52,9 +53,7 @@ def parse_args(argv):
     parser.add_argument("--direct-timeout", type=float, default=3.0, help="сколько секунд ждать ответ узла напрямую, прежде чем уйти на Worker (3)")
     parser.add_argument("--ttl", type=int, default=600, help="сколько секунд помнить решение по узлу (600)")
     parser.add_argument("--force-file", default=os.path.join(here, "gv-bad.txt"), help="файл с узлами, которые всегда идут через Worker (gv-bad.txt)")
-    parser.add_argument("--domains", help="legacy-параметр списка доменов через запятую")
     parser.add_argument("--connect-ip", help="подключаться к этому IP Cloudflare, сохраняя SNI/Host Worker'а")
-    parser.add_argument("--no-fallback", action="store_true", help="совместимый параметр; Worker-only destinations не имеют direct fallback")
     parser.add_argument("--probe-cafile", help=argparse.SUPPRESS)
     parser.add_argument("--check", action="store_true", help="проверить Worker и цепочку, затем выйти")
     parser.add_argument("--host", action="append", help="узел для --check (можно несколько раз)")
@@ -82,7 +81,9 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 def build_cfg(args):
-    if not args.worker or not args.token: raise ConfigurationError("нужны --worker и --token (или youtube-ws-proxy.toml)")
+    missing = [name for name, value in (("--worker", args.worker), ("--token", args.token)) if not value]
+    if missing:
+        raise ConfigurationError(missing_setup_message(missing, args.config))
     if not 1 <= args.pac_port <= 65535 and args.pac_port != 0:
         raise ConfigurationError("порт --pac-port должен быть 0 или находиться в диапазоне 1-65535")
     if not 1 <= args.http_connect_port <= 65535 and args.http_connect_port != 0:
@@ -96,10 +97,9 @@ def build_cfg(args):
     rt.set_events_scope(args.events_filter)
     worker_host, worker_port = validate_worker_url(args.worker)
     cfg = Cfg(); cfg.w_ssl = ssl.create_default_context(); cfg.w_host = worker_host; cfg.w_port = worker_port
-    cfg.token, cfg.connect_ip, cfg.fallback = args.token, args.connect_ip, not args.no_fallback
+    cfg.token, cfg.connect_ip = args.token, args.connect_ip
     cfg.probe_cafile, cfg.direct_timeout = args.probe_cafile, args.direct_timeout
     cfg.dec = Decisions(args.ttl, args.force_file)
-    cfg.domains = [domain.strip().lower().lstrip(".") for domain in args.domains.split(",") if domain.strip()] if args.domains else list(rt.DOMAINS)
     value = args.listen
     if value.startswith("[") and "]:" in value: listen_host, _, listen_port = value[1:].partition("]:")
     else: listen_host, _, listen_port = value.rpartition(":")
@@ -132,7 +132,7 @@ async def amain(args):
     if elog: elog.simple("PAC_POLICY", enabled=bool(cfg.pac_port), googlevideo="SOCKS5", other="DIRECT in browser PAC; Worker via SOCKS")
     servers = [server]
     if cfg.pac_port:
-        pac = make_pac(cfg.domains, cfg.listen_host, cfg.listen_port)
+        pac = make_pac(cfg.listen_host, cfg.listen_port)
         pac_server = await asyncio.start_server(lambda reader, writer: handle_pac(pac, reader, writer), cfg.listen_host, cfg.pac_port)
         servers.append(pac_server); log("PAC-скрипт: http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port))
     bridge = None
@@ -155,12 +155,12 @@ async def amain(args):
     log("Остановить: Ctrl+C. Проверка цепочки: --check")
     if elog and elog.logger:
         log("Журнал переключений: " + os.path.abspath(elog.path))
-        elog.simple("START", version=VERSION, worker=cfg.w_host, listen="%s:%d" % (cfg.listen_host, cfg.listen_port), domains=cfg.domains,
-                    direct_timeout_s=cfg.direct_timeout, ttl_s=cfg.ttl, fallback=cfg.fallback, forced_file=cfg.dec.force_file,
+        elog.simple("START", version=VERSION, worker=cfg.w_host, listen="%s:%d" % (cfg.listen_host, cfg.listen_port),
+                    direct_timeout_s=cfg.direct_timeout, ttl_s=cfg.ttl, forced_file=cfg.dec.force_file,
                     python=sys.version.split()[0], platform=sys.platform)
-    health_task = asyncio.ensure_future(worker_health(cfg)); dash_task = None
+    health_task = asyncio.create_task(worker_health(cfg)); dash_task = None
     if not args.no_dashboard and sys.stdout.isatty():
-        os.system(""); rt.set_dashboard(True); dash_task = asyncio.ensure_future(dashboard(cfg, not args.no_color))
+        os.system(""); rt.set_dashboard(True); dash_task = asyncio.create_task(dashboard(cfg, not args.no_color))
     try:
         tick = args.status if args.status and not rt.DASH else 30
         while True:
