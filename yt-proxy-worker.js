@@ -12,17 +12,15 @@
 //
 // Необязательные переменные окружения:
 //   ALLOWED_ORIGINS  — через запятую, откуда разрешён CORS (по умолчанию YouTube)
-//   TCP_DOMAINS      — allowlist доменов /ws (безопасный ограниченный список по умолчанию)
 //   TCP_IP_CIDRS     — allowlist IP/CIDR для /ws; по умолчанию пустой (IP запрещены)
 
 import { connect } from "cloudflare:sockets";
 
-const VERSION = "2.0";
+const VERSION = "2.1";
 const PLACEHOLDER = "CHANGE_ME_LONG_RANDOM_STRING";
 const TOKEN_FALLBACK = PLACEHOLDER;
 
 const DEFAULT_ORIGINS = ["https://www.youtube.com", "https://m.youtube.com", "https://music.youtube.com"];
-const DEFAULT_TCP_DOMAINS = ["googlevideo.com", "youtube.com", "youtube-nocookie.com", "ytimg.com", "ggpht.com", "googleusercontent.com", "googleapis.com", "gstatic.com", "google.com"];
 const CF_BLOCKED_TCP_PORTS = new Set([25]);
 
 // HTTP-режим: только узлы googlevideo.com и путь /videoplayback
@@ -38,17 +36,10 @@ const DROP_RES_HEADERS = ["set-cookie", "content-security-policy", "content-secu
 function makeCfg(env) {
   env = env || {};
   const token = String(env.TOKEN || TOKEN_FALLBACK);
-  const list = (v, dflt) => (v ? String(v).split(",").map((s) => s.trim().toLowerCase()).filter(Boolean) : dflt);
-  const tcpDomains = list(env.TCP_DOMAINS, DEFAULT_TCP_DOMAINS);
-  if (tcpDomains.some((domain) => !domain || domain.length > 253 ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i.test(domain))) {
-    throw new Error("invalid TCP_DOMAINS entry");
-  }
   return {
     token,
     configured: token !== PLACEHOLDER && token.length >= 8,
     origins: v_origins(env.ALLOWED_ORIGINS),
-    tcpDomains,
     tcpIpCidrs: parseCidrs(env.TCP_IP_CIDRS || ""),
   };
 }
@@ -257,11 +248,48 @@ function ipAllowed(cfg, value) {
   return cfg.tcpIpCidrs.some((cidr) => cidrContains(cidr, ip));
 }
 
-function domainAllowed(cfg, dst) {
+function isValidDnsName(dst) {
   if (!dst || dst.length > 253 || !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i.test(dst)) return false;
   if (dst === "localhost" || dst.endsWith(".localhost") || parseIp(dst) ||
       dst === "internal" || dst.endsWith(".internal") || dst === "local" || dst.endsWith(".local")) return false;
-  return cfg.tcpDomains.some((d) => dst === d || dst.endsWith("." + d));
+  return true;
+}
+
+async function resolveTcpTarget(hostname) {
+  const lookup = async (type, recordType, family) => {
+    const url = new URL("https://cloudflare-dns.com/dns-query");
+    url.searchParams.set("name", hostname);
+    url.searchParams.set("type", type);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 2500);
+    try {
+      const response = await fetch(url.toString(), {
+        headers: { Accept: "application/dns-json" },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("DNS lookup HTTP " + response.status);
+      const result = await response.json();
+      if (!result || result.Status !== 0) throw new Error("DNS lookup failed (rcode " + (result && result.Status) + ")");
+      const answers = Array.isArray(result.Answer) ? result.Answer : [];
+      return answers.filter((record) => record && record.type === recordType)
+        .map((record) => ({ value: record.data, family }));
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
+  const results = await Promise.all([lookup("A", 1, 4), lookup("AAAA", 28, 6)]);
+  const records = results.flat();
+  if (!records.length || records.length > 32) throw new Error("DNS returned no usable A/AAAA records");
+
+  const addresses = records.map((record) => {
+    const ip = parseIp(record.value);
+    if (!ip || ip.family !== record.family || ipDenied(ip)) {
+      throw new Error("destination resolves to an internal or invalid IP");
+    }
+    return formatIp(ip);
+  });
+  return [...new Set(addresses)];
 }
 
 async function toBytes(data) {
@@ -301,7 +329,7 @@ async function handleTcp(cfg, request, url) {
     }
   } else {
     const rawDst = (url.search.match(/[?&]dst=([^&]*)/) || [])[1];
-    if (!rawDst || rawDst !== dstInput || !/^[\x00-\x7f]*$/.test(dstInput) || !domainAllowed(cfg, dst)) return new Response("dst not allowed", { status: 403 });
+    if (!rawDst || rawDst !== dstInput || !/^[\x00-\x7f]*$/.test(dstInput) || !isValidDnsName(dst)) return new Response("dst not allowed", { status: 403 });
   }
 
   let socket;
@@ -311,21 +339,18 @@ async function handleTcp(cfg, request, url) {
   let client;
   let server;
   try {
-    const ipTarget = ipText !== null ? formatIp(parseIp(ipText)) : null;
-    socket = connect({ hostname: ipTarget || dst, port });
+    // Outbound SocketInfo.remoteAddress is the original host:port, not the resolved peer IP.
+    // Resolve DNS first and pin the TCP connection to a validated literal address.
+    const ipTarget = ipText !== null ? formatIp(parseIp(ipText)) : (await resolveTcpTarget(dst))[0];
+    socket = connect({ hostname: ipTarget, port });
     let timeoutId;
-    let opened;
     try {
-      opened = await Promise.race([
+      await Promise.race([
         socket.opened,
-        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("TCP open timeout")), 10000); }),
+        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("TCP open timeout")), 8000); }),
       ]);
     } finally {
       clearTimeout(timeoutId);
-    }
-    if (ipText === null) {
-      const resolved = parseIp(opened && opened.remoteAddress || socket.remoteAddress);
-      if (!resolved || ipDenied(resolved)) throw new Error("resolved IP is internal or invalid");
     }
     pair = new WebSocketPair();
     client = pair[0];

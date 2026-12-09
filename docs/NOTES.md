@@ -5,6 +5,10 @@ public, do not include exploit-level detail here.
 Audit updated on 2026-12-09.
 
 ## Resolved findings
+- **Worker DNS validation.** Outbound `SocketInfo.remoteAddress` is the input
+  `host:port`, not the resolved peer IP. `/ws` now resolves A/AAAA over Cloudflare
+  DNS-over-HTTPS, rejects every private/reserved result and connects to a validated
+  literal IP, preventing both the false 502 and DNS rebinding between check/connect.
 - **Manual Google Video routes.** `Decisions.__init__`
    (`ytws_client/decisions.py`) initializes `manual` as `{}` and the real-class
    regression tests cover direct, Worker and automatic route choices.
@@ -44,7 +48,10 @@ Audit updated on 2026-12-09.
 - `python -m compileall -q ytws_client`, `python -m py_compile youtube-ws-proxy.py`,
   `node --check yt-proxy-worker.js`, `node --check gv-cf.user.js`: passed.
 - `PYTHONUTF8=1 python -m unittest discover -s tests -p "test_*.py"`: passed,
-  121 tests. The suite passes after restoring the default `http_connect_port = 0`
+  121 tests. Worker DNS resolver and `/ws` route also passed local mocked Node
+  smoke tests (A/AAAA parsing, allowlist, private-IP rejection, pinned-IP connect).
+  These mocks do not replace a live Cloudflare Worker test. The suite passes after
+  restoring the default `http_connect_port = 0`
   and placeholder credentials in local ignored TOML configuration. Test config
   helpers use isolated empty TOML files and CLI overrides so a developer's local
   credentials or listener ports cannot change test expectations.
@@ -53,8 +60,9 @@ Audit updated on 2026-12-09.
   the suite.
 - The Worker filename matches the repository and docs: `yt-proxy-worker.js`.
   The previous note claiming a filename mismatch was incorrect and is removed.
-- Not verified: browser behavior (PAC/SOCKS5, QUIC off), live Worker (`--check`),
-  userscript in a browser, Windows console key handling (`msvcrt`).
+- Not verified: live Cloudflare Worker deployment / DNS-over-HTTPS behavior in
+  Workers, browser behavior (PAC/SOCKS5, QUIC off), userscript in a browser,
+  Windows console key handling (`msvcrt`).
 
 ## Legacy and cleanup candidates
 - `--domains` and `--no-fallback` remain compatibility options. `--domains`
@@ -74,6 +82,6 @@ Audit updated on 2026-12-09.
   code aborts that client connection rather than replaying more than
   `REPLAY_MAX`; automatic retry is up to the calling browser/application.
   `note_cut` may consequently report 0 KB received.
-- Worker `DEFAULT_TCP_DOMAINS` is wider than the client's Google Video scope;
-  the client limits itself. Do not widen either allowlist without an explicit
-  request.
+- Worker `/ws` accepts valid DNS names by default and checks all A/AAAA results
+  before connecting; the client still limits its own routing. Literal IPs
+  require `TCP_IP_CIDRS`.

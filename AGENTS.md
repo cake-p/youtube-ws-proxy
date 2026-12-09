@@ -109,11 +109,11 @@ Security
 - Worker URL is HTTPS only; TLS verification stays on. The client forwards
   encrypted bytes only and never replaces or decrypts certificates.
 - `--listen` accepts loopback only.
-- Worker: every route except `/` passes `gate()`. `/ws` domains come from
-  `TCP_DOMAINS` / `DEFAULT_TCP_DOMAINS`; IPs only via a non-empty
-  `TCP_IP_CIDRS` (empty = all IPs denied; deny ranges always win). No `101`
-  before `socket.opened` succeeds. `/gv/` query is not re-encoded; client
-  cookies are never forwarded.
+- Worker: every route except `/` passes `gate()`. `/ws` accepts valid DNS names
+  and connects only to validated public A/AAAA results; literal IPs require a
+  non-empty `TCP_IP_CIDRS` (empty = all IPs denied; deny ranges always win).
+  No `101` before `socket.opened` succeeds. `/gv/` query is not re-encoded;
+  client cookies are never forwarded.
 - Userscript: no `innerHTML` (Trusted Types); `localStorage` keys `gvcf.v1`,
   `gvcf.mode` need a migration before renaming; `WORKER`/`TOKEN` stay placeholders.
 

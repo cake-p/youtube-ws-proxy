@@ -121,20 +121,26 @@ WebSocket TCP-маршрут:
 `1..65535`; Cloudflare может не поддерживать отдельные порты, в частности
 исходящий TCP/25 заблокирован платформой.
 
-DNS-имена ограничиваются Worker allowlist `TCP_DOMAINS` или безопасным
-`DEFAULT_TCP_DOMAINS`. Это конкретные DNS-имена/суффиксы, не wildcard. IP
-назначения запрещены по умолчанию: задайте непустую переменную `TCP_IP_CIDRS`
-только с необходимыми IPv4/IPv6 CIDR. Private, loopback, link-local, reserved и
-internal адреса запрещены независимо от CIDR; для DNS-имён результат
-разрешения проверяется после соединения. Не расширяйте allowlist до
-неограниченного relay.
+По умолчанию Worker разрешает SOCKS5 `/ws` к любым корректным DNS-именам.
+Это позволяет использовать локальный SOCKS5 как обычный прокси без PAC.
+`/ws` становится общим TCP relay к доменным адресам; доступ по-прежнему
+защищён `TOKEN`, который нужно хранить в секрете.
+IP назначения запрещены по умолчанию: задайте непустую переменную
+`TCP_IP_CIDRS` только с необходимыми IPv4/IPv6 CIDR. Private, loopback,
+link-local, reserved и internal адреса запрещены независимо от CIDR.
+Для DNS-имён Worker получает A и AAAA через Cloudflare DNS-over-HTTPS,
+проверяет все полученные адреса и устанавливает TCP-соединение с выбранным
+проверенным IP (DNS pinning). Даже при разрешении всех DNS-имён IP назначения
+по-прежнему требуют явной настройки `TCP_IP_CIDRS` и проходят отдельные
+проверки безопасности.
 
 Worker проверяет токен, destination и порт, затем ждёт `socket.opened` с
 таймаутом до успешного WebSocket `101`; при ошибке или таймауте закрывает TCP
-socket и не делает upgrade. Проверка `remoteAddress` после открытия fail-closed,
-если IP нельзя получить или проверить. Cloudflare указывает, что `socket.opened`
-разрешается при установке соединения, `remoteAddress` может отсутствовать, а
-исходящие соединения к Cloudflare IP блокируются: [TCP sockets](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/).
+socket и не делает upgrade. `remoteAddress` исходящего `connect()` не содержит
+IP после DNS-разрешения: он возвращает исходный адрес `host:port`, поэтому для
+проверки используется предварительное DNS-разрешение. Cloudflare также
+блокирует исходящие соединения к собственным IP-диапазонам:
+[TCP sockets](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/).
 `node --check` проверяет синтаксис, но не эмулирует Cloudflare runtime; live
 smoke-test Worker не входит в локальные unit-тесты.
 
@@ -170,5 +176,6 @@ SOCKS5-клиент) и `ytws_client/http_connect_bridge.py` (listener и relay)
 
 Для сборки необязательного EXE установите PyInstaller и выполните
 `pyinstaller --onefile youtube-ws-proxy.py`.
+
 
 Проект распространяется по [лицензии MIT](./LICENSE).
