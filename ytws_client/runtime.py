@@ -10,6 +10,8 @@ import re
 import socket
 import time
 
+from .routing import matches_googlevideo
+
 
 HOST_RE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.googlevideo\.com", re.I)
 STATS = {"direct": 0, "switched": 0, "worker": 0, "failed": 0, "stalls": 0, "up": 0, "down": 0, "active": 0,
@@ -73,8 +75,22 @@ def new_node_stats():
             "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None,
             "ping_ms": None, "ping_state": "--", "ping_task": None, "ping_next": 0.0}
 
+NODES_MAX = 2000
+
+def prune_nodes(keep=None):
+    # Every destination that went through the Worker gets a node, so the table needs a bound.
+    # Only idle nodes are dropped (oldest first); decisions live in Decisions and are not affected.
+    keep = NODES_MAX * 9 // 10 if keep is None else keep
+    idle = sorted((stats["last"], host) for host, stats in NODES.items()
+                  if not stats["active"] and not stats["cx"]
+                  and not (stats["ping_task"] and not stats["ping_task"].done()))
+    for _, host in idle[:max(0, len(NODES) - keep)]:
+        del NODES[host]
+
 def node(host):
     stats = NODES.get(host)
+    if stats is None and len(NODES) >= NODES_MAX:
+        prune_nodes()
     if stats is None:
         stats = NODES[host] = new_node_stats()
     return stats
@@ -141,9 +157,13 @@ async def resolve_ips(host):
             result.append(address)
     return result[:8]
 
+def host_loggable(cfg, host):
+    # The log file names googlevideo hosts only; any other destination needs the explicit --log-conns.
+    return matches_googlevideo(host) or bool(getattr(cfg, "log_conns", False))
+
 def emit(cfg, kind, host, ip=None, nd=None, cx=None, t_start=None, brief=False, **extra):
     elog = ELOG
-    if not elog or not elog.logger:
+    if not elog or not elog.logger or not host_loggable(cfg, host):
         return
     timestamp, now = elog.now(), time.monotonic()
     fields = dict(extra)
@@ -172,12 +192,15 @@ def emit(cfg, kind, host, ip=None, nd=None, cx=None, t_start=None, brief=False, 
 
     if ip:
         write(ip, "direct_peer")
-    else:
+    elif matches_googlevideo(host):
         async def resolve_and_write():
             write(await resolve_ips(host), "dns")
         task = asyncio.create_task(resolve_and_write())
         _BG.add(task)
         task.add_done_callback(_BG.discard)
+    else:
+        # Worker-only destination: resolving it here would hand the name to the local DNS resolver.
+        write(None, None)
 
 def conn_end(cfg, path, host, nd, cx, ip=None):
     if not (ELOG and ELOG.logger and cfg.log_conns):

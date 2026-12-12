@@ -17,7 +17,7 @@
   // ===================== настройки =====================
   const CFG = {
     WORKER: 'https://NAME.SUBDOMAIN.workers.dev',   // адрес Worker'а (без / в конце)
-    TOKEN: 'CHANGE_ME_LONG_RANDOM_STRING',          // тот же TOKEN, что секрет в Worker'е
+    TOKEN: 'CHANGE_ME_LONG_RANDOM_STRING',          // секрет GV_TOKEN из Worker'а (не TOKEN: этот токен виден скриптам страницы)
     MODE: 'auto',            // auto: напрямую, при сбое Worker | worker: всё через Worker | off: ничего не менять
     DIRECT_TIMEOUT_MS: 3000, // ждать заголовки ответа напрямую, потом уйти на Worker
     WORKER_TIMEOUT_MS: 8000, // то же для Worker'а
@@ -45,10 +45,23 @@
   } catch (e) { st = { dec: {} }; }
 
   let dirty = false;
-  function save() {
+  // Another tab may have saved since this tab loaded. Keep the entry with the later expiry for each host,
+  // so tabs do not erase each other's decisions. A deliberate reset (save(true)) replaces instead.
+  function mergeStored() {
+    const other = JSON.parse(localStorage.getItem(LS) || 'null');
+    if (!other || !other.dec) return;
+    for (const h in other.dec) {
+      const o = other.dec[h], m = st.dec[h];
+      if (Array.isArray(o) && (o[0] === 'direct' || o[0] === 'worker') && typeof o[1] === 'number' && (!m || o[1] > m[1])) st.dec[h] = o;
+    }
+  }
+  function save(replace) {
     if (!dirty) return;
     dirty = false;
-    try { localStorage.setItem(LS, JSON.stringify(st)); } catch (e) { /* квота */ }
+    try {
+      if (replace !== true) mergeStored();
+      localStorage.setItem(LS, JSON.stringify(st));
+    } catch (e) { /* квота */ }
   }
   setInterval(save, 3000);
   addEventListener('pagehide', save);
@@ -137,11 +150,18 @@
     if (rq.done) return;
     rq.done = true; rq.nd.rq.delete(rq); rq.nd.active--;
   }
-  function workerHttpError(rq, status) {
+  // fromGv: the Worker tags every answer it proxied from googlevideo with x-gv-via; its own errors
+  // (bad token, bad path, 502) lack the tag. An old Worker does not expose the tag, so it reads as false.
+  function gvTagged(header) { return header === 'cf-worker'; }
+  function workerHttpError(rq, status, fromGv) {
+    // googlevideo's own 404/416/5xx say nothing about the Worker path. Only its 403 does:
+    // the link is usually bound to the client IP, so the Worker (another IP) cannot fetch it.
+    if (fromGv && status !== 403) return;
     stats.w403++;
     rq.nd.fails++;
-    log('Worker вернул ' + status + ' для ' + short(rq.host) + (status === 403
-      ? ': вероятно, ссылка привязана к IP или неверный TOKEN' : ''));
+    log((fromGv ? 'googlevideo ответил 403 через Worker для ' : 'Worker вернул ' + status + ' для ') + short(rq.host) + (
+      fromGv ? ': ссылка, вероятно, привязана к IP'
+        : (status === 403 ? ': неверный TOKEN (или Worker не обновлён)' : '')));
     setDec(rq.host, 'direct');
   }
 
@@ -164,7 +184,7 @@
     }
   }, 500);
 
-  function onStall(rq) {
+  function onStall(rq, settled) {
     rq.stalled = true;
     const nd = rq.nd, other = rq.path === 'direct' ? 'worker' : 'direct';
     nd.fails++;
@@ -174,7 +194,7 @@
       (rq.tHead ? 'нет данных после запроса (получено ' + Math.round(rq.down / 1024) + ' КБ)' : 'нет ответа') +
       '. Дальше: ' + (other === 'worker' ? 'через Worker' : 'напрямую'));
     if (rq.fail) rq.fail(new TypeError('network error'));
-    else if (rq.xhr && CFG.XHR_ON_STALL === 'abort') { try { rq.xhr.abort(); } catch (e) { /* ignore */ } }
+    else if (!settled && rq.xhr && CFG.XHR_ON_STALL === 'abort') { try { rq.xhr.abort(); } catch (e) { /* ignore */ } }
   }
 
   // ===================== fetch =====================
@@ -244,7 +264,7 @@
     rqHead(rq);
     if (res.status >= 400) {
       // ошибочные ответы отдаём как есть и не отслеживаем (тело может и не читаться)
-      if (path === 'worker') workerHttpError(rq, res.status);
+      if (path === 'worker') workerHttpError(rq, res.status, gvTagged(res.headers.get('x-gv-via')));
       rqEnd(rq);
       return res;
     }
@@ -288,11 +308,13 @@
       const method = String((init && init.method) || (isReq && input.method) || 'GET').toUpperCase();
       const body = init && init.body;
       const replayable = !(isReq && method !== 'GET' && method !== 'HEAD') && !(body && typeof body.getReader === 'function');
-      try {
-        return gvFetch(input, init, u, isReq, replayable);
-      } catch (e) {
-        return origFetch.apply(this, arguments);
-      }
+      const self = this, args = arguments;
+      // gvFetch is async: a bug in this script arrives as a rejection, which a synchronous try/catch never saw.
+      // Network errors and aborts belong to the page; only an internal failure falls back to the native fetch.
+      return gvFetch(input, init, u, isReq, replayable).catch(function (e) {
+        if (!replayable || (e && (e.gvNet || e.name === 'AbortError'))) throw e;
+        return origFetch.apply(self, args);
+      });
     };
   }
 
@@ -321,7 +343,7 @@
       x.addEventListener('readystatechange', function () {
         if (x.readyState === 2 && !rq.tHead) {
           rqHead(rq);
-          if (g.via === 'worker' && x.status >= 400) workerHttpError(rq, x.status);
+          if (g.via === 'worker' && x.status >= 400) workerHttpError(rq, x.status, gvTagged(x.getResponseHeader('x-gv-via')));
         }
       });
       x.addEventListener('progress', function (e) {
@@ -329,6 +351,11 @@
         rq.loaded = e.loaded;
         if (d > 0) rqData(rq, d);
       });
+      // No response at all (refused, reset, CORS, timeout). An XHR cannot be replayed from here, but the page's
+      // own retry should take the other path, so record the outcome like a stall.
+      const noResponse = function () { if (!rq.tHead && !rq.stalled) onStall(rq, true); };
+      x.addEventListener('error', noResponse);
+      x.addEventListener('timeout', noResponse);
       x.addEventListener('loadend', function () { rqEnd(rq); });
     }
     return xs.apply(this, arguments);
@@ -347,7 +374,7 @@
         const j = await r.json();
         workerState = 'OK, дата-центр ' + (j.colo || '?') + ', исходящий IP ' + (j.egress_ip || '?');
       } else if (r.status === 403) workerState = 'ОШИБКА 403: неверный TOKEN';
-      else if (r.status === 500) workerState = 'ОШИБКА 500: в Worker\'е не задан секрет TOKEN';
+      else if (r.status === 500) workerState = 'ОШИБКА 500: в Worker\'е не задан секрет TOKEN или он короче 32 символов';
       else workerState = 'ОШИБКА ' + r.status;
     } catch (e) {
       workerState = 'НЕДОСТУПЕН: ' + (e && e.message) + ' (workers.dev заблокирован или нет CORS: обнови код Worker\'а)';
@@ -402,7 +429,7 @@
     const total = rs.reduce(function (s, r) { return s + r.nd.active; }, 0);
     const out = [];
     out.push('Режим: ' + CFG.MODE + ' | Worker: ' + workerState);
-    out.push('узлов: ' + rs.length + ' | запросов в работе: ' + total + ' | переключений: ' + stats.switched + ' | обрезаний: ' + stats.cuts + ' | ответов Worker 4xx/5xx: ' + stats.w403);
+    out.push('узлов: ' + rs.length + ' | запросов в работе: ' + total + ' | переключений: ' + stats.switched + ' | обрезаний: ' + stats.cuts + ' | ошибок Worker и 403 googlevideo: ' + stats.w403);
     out.push(['Узел'.padEnd(26), 'Путь'.padEnd(8), 'Зап'.padStart(4), '↓КБ/с'.padStart(7), '↓МБ'.padStart(7), 'TTFB'.padStart(8), 'Сбои'.padStart(5), ' Состояние'].join(' '));
     rs.forEach(function (r) {
       const nd = r.nd;
@@ -520,7 +547,7 @@
     bar.appendChild(btn('gv-bad.txt', function () { copy(workerHosts().join('\n'), 'узлы через Worker'); }));
     bar.appendChild(btn('CSV', function () { copy(csv(), 'CSV'); }));
     bar.appendChild(btn('Проверить Worker', function () { workerState = 'проверяю…'; render(); checkWorker().then(render); }));
-    bar.appendChild(btn('Сбросить решения', function () { st.dec = {}; dirty = true; save(); stats.w403 = 0; setStatus('Решения сброшены'); render(); }));
+    bar.appendChild(btn('Сбросить решения', function () { st.dec = {}; dirty = true; save(true); stats.w403 = 0; setStatus('Решения сброшены'); render(); }));
     bar.appendChild(btn('Закрыть', toggle));
     statusBox = el('div', { marginTop: '6px', color: '#9aa0a6' }, '');
     panel.appendChild(listBox); panel.appendChild(bar); panel.appendChild(statusBox);
@@ -541,8 +568,12 @@
     report: function () { console.log(lines().join('\n')); },
     force: function (h) { forced.add(String(h).toLowerCase()); },
     unforce: function (h) { forced.delete(String(h).toLowerCase()); },
-    reset: function () { st.dec = {}; dirty = true; save(); },
-    mode: function (m) { CFG.MODE = m; try { localStorage.setItem(LS_MODE, m); } catch (e) { /* ignore */ } },
+    reset: function () { st.dec = {}; dirty = true; save(true); },
+    // Anything but the three known modes leaves the mode unchanged; the current mode is returned.
+    mode: function (m) {
+      if (m === 'auto' || m === 'worker' || m === 'off') { CFG.MODE = m; try { localStorage.setItem(LS_MODE, m); } catch (e) { /* ignore */ } }
+      return CFG.MODE;
+    },
     check: function () { return checkWorker().then(function () { return workerState; }); },
   };
 })();

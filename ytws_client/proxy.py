@@ -15,6 +15,7 @@ SOCKS_OK = b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
 REPLAY_MAX = 65536
 REQ_MIN = 300
 DRAIN_TIMEOUT = 30.0
+SOCKS_HANDSHAKE_TIMEOUT = 15.0
 
 def socks_err(code):
     return bytes([5, code, 0, 1, 0, 0, 0, 0, 0, 0])
@@ -238,7 +239,7 @@ async def race_direct(cfg, reader, writer, rr, rw, nd):
                         mode = "switch"
                     elif result == "client_eof":
                         write_eof(rw)
-                        if first_down.is_set(): await asyncio.wait([down_task], timeout=2)
+                        if first_down.is_set(): await asyncio.wait([down_task], timeout=DRAIN_TIMEOUT)
                         return "ok", b"", cx
                 elif task is down_task and result == "client_error":
                     return "client_error", b"", cx
@@ -273,13 +274,6 @@ async def handle_gv(cfg, reader, writer, host):
             await reply_ok(writer, ws=ws)
             await via_worker(cfg, reader, writer, ws, host, nd); return
         writer.write(socks_err(4)); await writer.drain(); return
-    if decision is None and host in cfg.dec.forced:
-        ws = await try_open_ws(cfg, host)
-        if ws is not None:
-            await reply_ok(writer, ws=ws)
-            await via_worker(cfg, reader, writer, ws, host, nd)
-            return
-        writer.write(socks_err(4)); await writer.drain(); return
     if decision == "direct" and cfg.dec.is_manual(host):
         # Manual direct never falls back to Worker, even before a socket opens.
         try:
@@ -299,7 +293,7 @@ async def handle_gv(cfg, reader, writer, host):
             nd["path"] = "direct"
             conn_end(cfg, "direct", host, nd, cx)
         return
-    # Automatic/cache-direct only; force-file is handled above.
+    # Automatic/cache-direct only; Decisions.get() already routes force-file hosts to the Worker above.
     try:
         rr, rw = await asyncio.wait_for(direct_connect(host, 443), cfg.direct_timeout + 2)
     except Exception as error:
@@ -319,14 +313,6 @@ async def handle_gv(cfg, reader, writer, host):
     finally: STATS["active"] -= 1; nd["active"] -= 1
     if mode == "client_error":
         return
-    if cx.get("replay_overflow") and not cfg.dec.is_manual(host):
-        note_cut(cfg, host, nd, "direct", cx, "worker")
-        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=started,
-             reason="replay_overflow", buffered_bytes=REPLAY_MAX)
-        STATS["stalls"] += 1
-        try: writer.transport.abort()
-        except Exception: pass
-        return
     if mode == "ok":
         if cx.get("got"):
             STATS["direct"] += 1
@@ -339,8 +325,10 @@ async def handle_gv(cfg, reader, writer, host):
         except Exception: pass
         return
     if mode == "stall":
+        # Only race_direct sets this, and only when the replay buffer overflowed before any reply.
         note_cut(cfg, host, nd, "direct", cx, "worker")
-        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=started, reason=cx.get("reason", "data_stall"))
+        emit(cfg, "SWITCH_TO_WORKER", host, ip=peer_ip, nd=nd, cx=cx, t_start=started, reason=cx.get("reason", "data_stall"),
+             buffered_bytes=REPLAY_MAX)
         cfg.dec.set(host, "worker"); STATS["switched"] += 1
         try: writer.transport.abort()
         except Exception: pass
@@ -357,28 +345,32 @@ async def handle_gv(cfg, reader, writer, host):
     cfg.dec.set(host, "worker"); STATS["switched"] += 1
     await via_worker(cfg, reader, writer, ws, host, nd, first)
 
+async def read_handshake(reader, size):
+    # A local client that connects and stays silent must not hold a task forever.
+    return await asyncio.wait_for(reader.readexactly(size), SOCKS_HANDSHAKE_TIMEOUT)
+
 async def handle_socks(cfg, reader, writer):
     try:
-        version, methods = await reader.readexactly(2)
+        version, methods = await read_handshake(reader, 2)
         if version != 5:
             return
-        offered = await reader.readexactly(methods)
+        offered = await read_handshake(reader, methods)
         if 0 not in offered:
             writer.write(b"\x05\xff")
             await writer.drain()
             return
         writer.write(b"\x05\x00")
         await writer.drain()
-        version, command, _, atyp = await reader.readexactly(4)
+        version, command, _, atyp = await read_handshake(reader, 4)
         if version != 5:
             writer.write(socks_err(1)); await writer.drain(); return
-        if atyp == 1: host = socket.inet_ntoa(await reader.readexactly(4))
+        if atyp == 1: host = socket.inet_ntoa(await read_handshake(reader, 4))
         elif atyp == 3:
-            length = (await reader.readexactly(1))[0]
+            length = (await read_handshake(reader, 1))[0]
             if not length:
                 writer.write(socks_err(8)); await writer.drain(); return
             try:
-                host = (await reader.readexactly(length)).decode("ascii").lower()
+                host = (await read_handshake(reader, length)).decode("ascii").lower()
             except UnicodeDecodeError:
                 writer.write(socks_err(8)); await writer.drain(); return
             if host.endswith("."):
@@ -391,17 +383,17 @@ async def handle_socks(cfg, reader, writer):
                     for label in labels):
                 writer.write(socks_err(8)); await writer.drain(); return
         elif atyp == 4:
-            host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+            host = socket.inet_ntop(socket.AF_INET6, await read_handshake(reader, 16))
         else:
             writer.write(socks_err(8)); await writer.drain(); return
-        port = struct.unpack(">H", await reader.readexactly(2))[0]
+        port = struct.unpack(">H", await read_handshake(reader, 2))[0]
         if command != 1:
             writer.write(socks_err(7)); await writer.drain(); return
         if port == 0:
             writer.write(socks_err(8)); await writer.drain(); return
         route = select_socks_route(host, port, atyp)
         elog = rt.event_log()
-        if elog: elog.simple("SOCKS_ROUTE", host=host, port=port, result=route,
+        if elog and rt.host_loggable(cfg, host): elog.simple("SOCKS_ROUTE", host=host, port=port, result=route,
                              reason="googlevideo_dns_443" if route == "googlevideo-auto" else "worker_only")
         if route == "googlevideo-auto":
             await handle_gv(cfg, reader, writer, host); return

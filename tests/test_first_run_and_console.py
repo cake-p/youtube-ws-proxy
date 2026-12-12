@@ -82,10 +82,17 @@ class TokenGenerationTests(IsolatedConfigCase):
     def test_tokens_are_valid_for_worker_cli_and_url(self):
         for token in client.generate_tokens(count=50):
             with self.subTest(token=token):
-                self.assertGreaterEqual(len(token), 8)  # the Worker rejects shorter secrets
+                self.assertGreaterEqual(len(token), 32)  # the Worker (MIN_TOKEN_LENGTH) rejects shorter secrets
                 self.assertNotEqual(token, "CHANGE_ME_LONG_RANDOM_STRING")
                 self.assertTrue(token.isascii() and token.isalnum())
                 self.assertFalse(token.startswith("-"))  # argparse would read it as an option
+
+    def test_generated_length_meets_the_worker_minimum(self):
+        # Worker and client are separate files: keep the minimum in one place of truth.
+        source = (Path(setup_help.project_root()) / "yt-proxy-worker.js").read_text(encoding="utf-8")
+        match = re.search(r"const MIN_TOKEN_LENGTH = (\d+);", source)
+        self.assertIsNotNone(match)
+        self.assertGreaterEqual(setup_help.TOKEN_LENGTH, int(match.group(1)))
 
     def test_default_count_is_two_and_unique(self):
         tokens = client.generate_tokens()

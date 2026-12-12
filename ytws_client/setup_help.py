@@ -14,7 +14,7 @@ EXAMPLE_TOKEN_COUNT = 2
 
 
 def generate_tokens(count=EXAMPLE_TOKEN_COUNT, length=TOKEN_LENGTH):
-    """Return random tokens that the Worker accepts (it requires at least 8 characters)."""
+    """Return random tokens that the Worker accepts (it requires at least 32 characters)."""
     return ["".join(secrets.choice(_TOKEN_ALPHABET) for _ in range(length)) for _ in range(count)]
 
 

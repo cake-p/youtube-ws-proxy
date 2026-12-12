@@ -1,7 +1,8 @@
 __pycache__/
 .vscode/
 docs/*
-!docs/NOTES.md
+!docs/ARCHITECTURE.md
+!docs/TECH_NOTES.md
 youtube-ws-proxy.toml
 gv-bad.txt
 *.log

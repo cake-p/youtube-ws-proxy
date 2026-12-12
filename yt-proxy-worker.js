@@ -8,19 +8,36 @@
 //   1. Workers & Pages -> Create -> Hello World -> Edit code -> вставить этот файл -> Deploy.
 //   2. Settings -> Variables and Secrets -> Add -> тип Secret, имя TOKEN, значение — длинная случайная строка.
 //      (Либо впиши её в TOKEN_FALLBACK ниже, но секрет надёжнее.)
-//   3. Ту же строку укажи в youtube-ws-proxy.py (--token) и в gv-cf.user.js (TOKEN).
+//      Токен — не короче 32 символов (MIN_TOKEN_LENGTH); с более коротким Worker отвечает 500.
+//   3. TOKEN укажи в youtube-ws-proxy.py (--token). Он открывает все маршруты, включая /ws (любой TCP).
+//   4. Для gv-cf.user.js создай второй секрет GV_TOKEN (другая случайная строка) и впиши в скрипт его.
+//      Токен userscript виден скриптам страницы youtube.com, поэтому он открывает только /gv/ и /diag.
 //
 // Необязательные переменные окружения:
+//   GV_TOKEN         — токен только для /gv/ и /diag (для userscript); не короче 32 символов, не равен TOKEN
 //   ALLOWED_ORIGINS  — через запятую, откуда разрешён CORS (по умолчанию YouTube)
 //   TCP_IP_CIDRS     — allowlist IP/CIDR для /ws; по умолчанию пустой (IP запрещены)
+//   TCP_PORTS        — allowlist портов для /ws: числа и диапазоны через запятую ("80,443,8000-8100");
+//                      по умолчанию "80,443"
+//   TCP_IDLE_SECONDS — через сколько секунд без трафика /ws-туннель закрывается; по умолчанию 600, 0 — не закрывать
 
 import { connect } from "cloudflare:sockets";
 
-const VERSION = "2.2";
+const VERSION = "2.3";
 const PLACEHOLDER = "CHANGE_ME_LONG_RANDOM_STRING";
+// Tokens travel in the URL query and there is no rate limit on guesses, so length is the only brake.
+// The client generates 40-character tokens (ytws_client/setup_help.py).
+const MIN_TOKEN_LENGTH = 32;
+const DEFAULT_TCP_PORTS = "80,443";
+const DEFAULT_TCP_IDLE_SECONDS = 600;
+// Messages from the client wait in a promise chain until the destination accepts them; the Workers
+// WebSocket API has no receive backpressure, so a cap is the only protection for the isolate's memory.
+const MAX_QUEUED_BYTES = 8 * 1024 * 1024;
+const MAX_CONNECT_ATTEMPTS = 3;
 const TOKEN_FALLBACK = PLACEHOLDER;
 
-const DEFAULT_ORIGINS = ["https://www.youtube.com", "https://m.youtube.com", "https://music.youtube.com"];
+const DEFAULT_ORIGINS = ["https://www.youtube.com", "https://youtube.com", "https://m.youtube.com", "https://music.youtube.com",
+  "https://tv.youtube.com", "https://studio.youtube.com"];
 const CF_BLOCKED_TCP_PORTS = new Set([25]);
 
 // HTTP-режим: только узлы googlevideo.com и путь /videoplayback
@@ -36,21 +53,70 @@ const DROP_RES_HEADERS = ["set-cookie", "content-security-policy", "content-secu
 function makeCfg(env) {
   env = env || {};
   const token = String(env.TOKEN || TOKEN_FALLBACK);
+  const gvToken = String(env.GV_TOKEN || "");
+  // Fail loudly: a GV_TOKEN equal to TOKEN would silently remove the scope separation.
+  if (gvToken && (gvToken.length < MIN_TOKEN_LENGTH || gvToken === token)) {
+    throw new Error("GV_TOKEN must be at least " + MIN_TOKEN_LENGTH + " characters and differ from TOKEN");
+  }
   return {
     token,
-    configured: token !== PLACEHOLDER && token.length >= 8,
+    gvToken,
+    configured: token !== PLACEHOLDER && token.length >= MIN_TOKEN_LENGTH,
     origins: v_origins(env.ALLOWED_ORIGINS),
     tcpIpCidrs: parseCidrs(env.TCP_IP_CIDRS || ""),
+    tcpPorts: parsePorts(env.TCP_PORTS || DEFAULT_TCP_PORTS),
+    tcpIdleMs: parseIdleSeconds(env.TCP_IDLE_SECONDS),
   };
+}
+
+// Seconds without traffic in either direction before a /ws tunnel is closed; 0 disables it.
+// Fails loudly like the other settings.
+function parseIdleSeconds(value) {
+  if (value === undefined || value === null || String(value).trim() === "") return DEFAULT_TCP_IDLE_SECONDS * 1000;
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 86400) throw new Error("invalid TCP_IDLE_SECONDS");
+  return seconds * 1000;
+}
+
+// "80,443,8000-8100" -> [[80, 80], [443, 443], [8000, 8100]]. Fails loudly: a typo must not silently widen or close ports.
+function parsePorts(value) {
+  return String(value).split(",").map((entry) => {
+    const m = /^\s*(\d{1,5})(?:\s*-\s*(\d{1,5}))?\s*$/.exec(entry);
+    if (!m) throw new Error("invalid TCP_PORTS entry");
+    const lo = Number(m[1]);
+    const hi = m[2] === undefined ? lo : Number(m[2]);
+    if (lo < 1 || hi > 65535 || lo > hi) throw new Error("invalid TCP_PORTS range");
+    return [lo, hi];
+  });
+}
+
+function portAllowed(cfg, port) {
+  return cfg.tcpPorts.some(([lo, hi]) => port >= lo && port <= hi);
+}
+
+// Best-effort constant-time comparison: the loop length depends only on the secret, not on the guess.
+function safeEqual(presented, secret) {
+  const a = new TextEncoder().encode(String(presented == null ? "" : presented));
+  const b = new TextEncoder().encode(String(secret));
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < b.length; i++) diff |= (i < a.length ? a[i] : 0) ^ b[i];
+  return diff === 0;
 }
 function v_origins(v) {
   return v ? String(v).split(",").map((s) => s.trim()).filter(Boolean) : DEFAULT_ORIGINS;
 }
 
-function authorized(cfg, url) {
+function presentedKey(url) {
+  return url.searchParams.get("__k") || url.searchParams.get("k");
+}
+
+// scope "full" (/ws): only TOKEN. scope "gv" (/gv/, /diag): TOKEN or, if set, GV_TOKEN.
+function authorized(cfg, url, scope) {
   if (!cfg.configured) return false;
-  const k = url.searchParams.get("__k") || url.searchParams.get("k");
-  return k === cfg.token;
+  const k = presentedKey(url);
+  const full = safeEqual(k, cfg.token);
+  const gv = scope === "gv" && cfg.gvToken !== "" && safeEqual(k, cfg.gvToken);
+  return full || gv;
 }
 
 function corsHeaders(cfg, request) {
@@ -69,16 +135,16 @@ function deny(cfg, request, status, text) {
 }
 
 // общая проверка доступа: 500 — нет токена в Worker'е, 403 — неверный токен
-function gate(cfg, request, url) {
-  if (!cfg.configured) return deny(cfg, request, 500, "TOKEN не задан в Worker'е (Settings -> Variables and Secrets)");
-  if (!authorized(cfg, url)) return deny(cfg, request, 403, "forbidden");
+function gate(cfg, request, url, scope) {
+  if (!cfg.configured) return deny(cfg, request, 500, "TOKEN не задан или короче " + MIN_TOKEN_LENGTH + " символов (Settings -> Variables and Secrets)");
+  if (!authorized(cfg, url, scope)) return deny(cfg, request, 403, "forbidden");
   return null;
 }
 
 // ===== HTTP-режим (userscript) =====
 async function handleGv(cfg, request, url) {
   if (request.method === "OPTIONS") {
-    const bad = gate(cfg, request, url);
+    const bad = gate(cfg, request, url, "gv");
     if (bad) return bad;
     const h = corsHeaders(cfg, request);
     h.set("access-control-allow-methods", "GET, POST, HEAD, OPTIONS");
@@ -86,7 +152,7 @@ async function handleGv(cfg, request, url) {
     h.set("access-control-max-age", "86400");
     return new Response(null, { status: 204, headers: h });
   }
-  const bad = gate(cfg, request, url);
+  const bad = gate(cfg, request, url, "gv");
   if (bad) return bad;
 
   const m = url.pathname.match(GV_PATH);
@@ -125,7 +191,9 @@ async function handleGv(cfg, request, url) {
     rh.delete("content-encoding");
   }
   for (const [k, v] of corsHeaders(cfg, request)) rh.set(k, v);
-  rh.set("access-control-expose-headers", [...up.headers.keys()].join(","));
+  // x-gv-via marks answers that came from googlevideo through this Worker; the Worker's own errors lack it.
+  // It must be exposed, or the userscript cannot read it cross-origin.
+  rh.set("access-control-expose-headers", [...up.headers.keys(), "x-gv-via"].join(","));
   rh.set("x-gv-via", "cf-worker");
 
   // редиректы googlevideo (на другой узел) тоже прогоняем через Worker
@@ -135,7 +203,7 @@ async function handleGv(cfg, request, url) {
       try {
         const lu = new URL(loc, target);
         if (GV_HOST.test(lu.hostname) && lu.pathname.indexOf("/videoplayback") === 0) {
-          rh.set("location", url.origin + "/gv/" + lu.hostname + lu.pathname + lu.search + (lu.search ? "&" : "?") + "__k=" + encodeURIComponent(cfg.token));
+          rh.set("location", url.origin + "/gv/" + lu.hostname + lu.pathname + lu.search + (lu.search ? "&" : "?") + "__k=" + encodeURIComponent(presentedKey(url)));
         }
       } catch (e) { /* оставляем как есть */ }
     }
@@ -229,6 +297,9 @@ const DENIED_IP_CIDRS = [
   "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
   "::/128", "::1/128", "::ffff:0.0.0.0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "100::/64", "2001::/23",
   "2001:db8::/32", "fc00::/7", "fe80::/10", "ff00::/8",
+  // Reserved or deprecated space that must never be a destination: ::/8 holds the IPv4-compatible
+  // form (::7f00:1), 3fff::/20 is documentation (RFC 9637), fec0::/10 is deprecated site-local.
+  "::/8", "3fff::/20", "fec0::/10",
 ].map((value) => {
   const [address, prefix] = value.split("/");
   const ip = parseIp(address);
@@ -286,8 +357,9 @@ async function resolveTcpTarget(hostname) {
     }
   };
 
-  const results = await Promise.all([lookup("A", 1, 4), lookup("AAAA", 28, 6)]);
-  const records = results.flat();
+  // One family failing (timeout, SERVFAIL) must not take down a name that the other family resolves.
+  const settled = await Promise.allSettled([lookup("A", 1, 4), lookup("AAAA", 28, 6)]);
+  const records = settled.flatMap((result) => (result.status === "fulfilled" ? result.value : []));
   if (!records.length || records.length > 32) throw new Error("DNS returned no usable A/AAAA records");
 
   const addresses = records.map((record) => {
@@ -308,11 +380,42 @@ async function toBytes(data) {
   return new Uint8Array();
 }
 
+function payloadSize(data) {
+  if (typeof data === "string") return data.length;
+  return (data && (data.byteLength || data.size)) || 0;
+}
+
+// Tries the validated addresses in order and returns the first socket that opened.
+async function openTcp(targets, port) {
+  const perAttemptMs = targets.length > 1 ? 4000 : 8000;
+  let lastError = new Error("no address to connect to");
+  for (const hostname of targets.slice(0, MAX_CONNECT_ATTEMPTS)) {
+    let candidate;
+    let timeoutId;
+    try {
+      candidate = connect({ hostname, port });
+      await Promise.race([
+        candidate.opened,
+        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("TCP open timeout")), perAttemptMs); }),
+      ]);
+      return candidate;
+    } catch (e) {
+      lastError = e;
+      if (candidate) {
+        try { candidate.close().catch(() => {}); } catch (closeError) { /* ignore */ }
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+  throw lastError;
+}
+
 async function handleTcp(cfg, request, url) {
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
     return new Response("Expected websocket", { status: 426 });
   }
-  const bad = gate(cfg, request, url);
+  const bad = gate(cfg, request, url, "full");
   if (bad) return bad;
 
   const dstValues = url.searchParams.getAll("dst");
@@ -329,6 +432,7 @@ async function handleTcp(cfg, request, url) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return new Response("invalid port", { status: 400 });
   }
+  if (!portAllowed(cfg, port)) return new Response("port not allowed", { status: 403 });
   if (CF_BLOCKED_TCP_PORTS.has(port)) return new Response("port blocked by platform", { status: 403 });
   if (ipText !== null) {
     const parsedIp = parseIp(ipText);
@@ -349,17 +453,8 @@ async function handleTcp(cfg, request, url) {
   try {
     // Outbound SocketInfo.remoteAddress is the original host:port, not the resolved peer IP.
     // Resolve DNS first and pin the TCP connection to a validated literal address.
-    const ipTarget = ipText !== null ? formatIp(parseIp(ipText)) : (await resolveTcpTarget(dst))[0];
-    socket = connect({ hostname: ipTarget, port });
-    let timeoutId;
-    try {
-      await Promise.race([
-        socket.opened,
-        new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("TCP open timeout")), 8000); }),
-      ]);
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    const targets = ipText !== null ? [formatIp(parseIp(ipText))] : await resolveTcpTarget(dst);
+    socket = await openTcp(targets, port);
     pair = new WebSocketPair();
     client = pair[0];
     server = pair[1];
@@ -376,10 +471,13 @@ async function handleTcp(cfg, request, url) {
     return new Response("TCP connect failed", { status: 502 });
   }
   let closing = false;
+  let idleTimer = null;
+  let queuedBytes = 0;
 
   const shutdown = (code, reason) => {
     if (closing) return;
     closing = true;
+    clearTimeout(idleTimer);
     try { server.close(code || 1000, reason || ""); } catch (e) { /* ignore */ }
     try { tcpReader.releaseLock(); } catch (e) { /* ignore */ }
     try { socket.close(); } catch (e) { /* ignore */ }
@@ -390,15 +488,32 @@ async function handleTcp(cfg, request, url) {
     socket.opened.catch(() => shutdown(1011, "tcp connect failed"));
   }
 
+  // Any traffic in either direction restarts the idle timer.
+  const touch = () => {
+    if (!cfg.tcpIdleMs || closing) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => shutdown(1001, "idle"), cfg.tcpIdleMs);
+  };
+  touch();
+
   // строго по порядку: цепочка промисов, чтобы сообщения не обгоняли друг друга
   let chain = Promise.resolve();
   server.addEventListener("message", (event) => {
+    touch();
+    const size = payloadSize(event.data);
+    queuedBytes += size;
+    if (queuedBytes > MAX_QUEUED_BYTES) {
+      shutdown(1011, "client faster than destination");
+      return;
+    }
     chain = chain.then(async () => {
       if (closing) return;
       try {
         await tcpWriter.write(await toBytes(event.data));
       } catch (e) {
         shutdown(1011, "tcp write failed");
+      } finally {
+        queuedBytes -= size;
       }
     });
   });
@@ -416,7 +531,7 @@ async function handleTcp(cfg, request, url) {
       while (true) {
         const { value, done } = await tcpReader.read();
         if (done) break;
-        if (value && !closing) server.send(value);
+        if (value && !closing) { touch(); server.send(value); }
       }
     } catch (e) { /* соединение оборвалось */ }
     shutdown(1000, "");
@@ -428,7 +543,7 @@ async function handleTcp(cfg, request, url) {
 // ===== диагностика (оба клиента) =====
 let egressCache = { ip: null, t: 0 };
 async function handleDiag(cfg, request, url) {
-  const bad = gate(cfg, request, url);
+  const bad = gate(cfg, request, url, "gv");
   if (bad) return bad;
   if (!egressCache.ip || Date.now() - egressCache.t > 300000) {
     try {

@@ -46,7 +46,7 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description="SOCKS5: googlevideo:443 DIRECT -> Worker; остальные TCP destinations через Worker")
     parser.add_argument("--config", default=os.path.join(here, "youtube-ws-proxy.toml"))
     parser.add_argument("--worker", help="https://NAME.SUBDOMAIN.workers.dev")
-    parser.add_argument("--token", help="TOKEN (секрет Worker'а)")
+    parser.add_argument("--token", help="TOKEN (секрет Worker'а); надёжнее хранить в youtube-ws-proxy.toml: аргументы командной строки видны другим пользователям в списке процессов")
     parser.add_argument("--listen", default="127.0.0.1:1080", help="адрес SOCKS5 (по умолчанию 127.0.0.1:1080)")
     parser.add_argument("--pac-port", type=int, default=8089, help="порт PAC-сервера, 0 — выключить; в PAC только googlevideo через SOCKS5")
     parser.add_argument("--http-connect-port", type=int, default=0, help="порт локального HTTP CONNECT-моста (loopback), 0 — выключить (0)")
@@ -60,7 +60,7 @@ def parse_args(argv):
     parser.add_argument("--log-file", default=os.path.join(here, "youtube-ws-proxy.log"), help="файл журнала переключений узлов")
     parser.add_argument("--no-log", action="store_true", help="не писать файл журнала")
     parser.add_argument("--log-json", action="store_true", help="журнал в формате JSON Lines вместо key=value")
-    parser.add_argument("--log-conns", action="store_true", help="писать в журнал и итог каждого соединения (CONN)")
+    parser.add_argument("--log-conns", action="store_true", help="писать в журнал итог каждого соединения (CONN) и все хосты назначения, не только googlevideo")
     parser.add_argument("--log-max-mb", type=float, default=2.0, help="размер файла журнала до ротации, МБ (2)")
     parser.add_argument("--no-dashboard", action="store_true", help="не рисовать живую таблицу узлов")
     parser.add_argument("--no-color", action="store_true", help="таблица без цветов")
@@ -103,7 +103,10 @@ def build_cfg(args):
     value = args.listen
     if value.startswith("[") and "]:" in value: listen_host, _, listen_port = value[1:].partition("]:")
     else: listen_host, _, listen_port = value.rpartition(":")
-    cfg.listen_host, cfg.listen_port = listen_host or "127.0.0.1", int(listen_port)
+    try:
+        cfg.listen_host, cfg.listen_port = listen_host or "127.0.0.1", int(listen_port)
+    except ValueError:
+        raise ConfigurationError("--listen должен быть в формате ХОСТ:ПОРТ, например 127.0.0.1:1080")
     try:
         if not ipaddress.ip_address(cfg.listen_host).is_loopback: raise ConfigurationError("--listen должен быть loopback-адресом")
     except ValueError: raise ConfigurationError("--listen должен быть IPv4/IPv6 loopback-адресом")
@@ -124,7 +127,10 @@ async def amain(args):
     if args.check:
         hosts = [host.lower() for host in (args.host or [])] or ["redirector.googlevideo.com"]
         return 0 if await run_check(cfg, hosts) else 1
-    server = await asyncio.start_server(lambda reader, writer: handle_socks(cfg, reader, writer), cfg.listen_host, cfg.listen_port)
+    try:
+        server = await asyncio.start_server(lambda reader, writer: handle_socks(cfg, reader, writer), cfg.listen_host, cfg.listen_port)
+    except OSError as error:
+        raise ConfigurationError("не удалось открыть SOCKS5 на %s:%d: %s" % (cfg.listen_host, cfg.listen_port, error))
     if server.sockets:
         cfg.listen_port = server.sockets[0].getsockname()[1]
     log("SOCKS5 слушает %s:%d: googlevideo.com:443 DIRECT -> Worker, остальные TCP — Worker" % (cfg.listen_host, cfg.listen_port))
@@ -133,7 +139,13 @@ async def amain(args):
     servers = [server]
     if cfg.pac_port:
         pac = make_pac(cfg.listen_host, cfg.listen_port)
-        pac_server = await asyncio.start_server(lambda reader, writer: handle_pac(pac, reader, writer), cfg.listen_host, cfg.pac_port)
+        try:
+            pac_server = await asyncio.start_server(lambda reader, writer: handle_pac(pac, reader, writer), cfg.listen_host, cfg.pac_port)
+        except OSError as error:
+            # A busy PAC port must not leave SOCKS5 half-started.
+            for listener in servers: listener.close()
+            raise ConfigurationError("не удалось открыть PAC-сервер на %s:%d: %s (другой порт: --pac-port, выключить: --pac-port 0)" %
+                                     (cfg.listen_host, cfg.pac_port, error))
         servers.append(pac_server); log("PAC-скрипт: http://%s:%d/proxy.pac" % (cfg.listen_host, cfg.pac_port))
     bridge = None
     if cfg.http_connect_port:

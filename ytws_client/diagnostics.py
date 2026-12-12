@@ -25,7 +25,38 @@ async def http_get(cfg, path):
         except (ConnectionError, OSError):
             pass
     head, _, body = data.partition(b"\r\n\r\n")
-    return head.split(b"\r\n", 1)[0].decode("latin1"), body.decode("utf-8", "replace")
+    return head.split(b"\r\n", 1)[0].decode("latin1"), decode_body(head, body).decode("utf-8", "replace")
+
+def status_code(status_line):
+    # "HTTP/1.1 200 OK" -> 200. Matching the code itself, not a substring of the whole line.
+    match = re.match(r"HTTP/\d(?:\.\d)? (\d{3})\b", status_line)
+    return int(match.group(1)) if match else None
+
+def decode_body(head, body):
+    # Cloudflare may answer chunked; without this the chunk-size lines end up inside the "JSON".
+    headers = head.lower()
+    if b"transfer-encoding: chunked" in headers:
+        out, position = bytearray(), 0
+        try:
+            while True:
+                line_end = body.index(b"\r\n", position)
+                size = int(body[position:line_end].split(b";")[0], 16)
+                if size == 0:
+                    return bytes(out)
+                position = line_end + 2
+                out += body[position:position + size]
+                position += size + 2
+        except ValueError:
+            return bytes(out) or body
+    match = re.search(rb"\r\ncontent-length:\s*(\d+)", headers)
+    return body[:int(match.group(1))] if match else body
+
+def parse_diag(body):
+    try:
+        info = json.loads(body.strip())
+    except ValueError:
+        return {}
+    return info if isinstance(info, dict) else {}
 
 async def tls_probe(cfg, host, ctx):
     ws = await open_ws(cfg, host)
@@ -71,10 +102,10 @@ async def run_check(cfg, hosts):
     try:
         status, body = await http_get(cfg, "/diag?__k=" + quote(cfg.token, safe=""))
         log("/diag:", status)
-        match = re.search(r"\{.*\}", body, re.S)
-        if match: log("       ", match.group(0))
-        if " 200" not in status:
-            ok = False; log("  -> неверный TOKEN в клиенте/Worker'е, в Worker'е не задан секрет TOKEN или Worker не задеплоен")
+        info = parse_diag(body)
+        if info: log("       ", json.dumps(info, ensure_ascii=False))
+        if status_code(status) != 200:
+            ok = False; log("  -> неверный TOKEN в клиенте/Worker'е, в Worker'е не задан секрет TOKEN (или он короче 32 символов) или Worker не задеплоен")
     except Exception as error:
         ok = False; log("/diag: ошибка:", repr(error)); log("  -> до workers.dev не достучаться: добавь workers.dev в список zapret")
     context = ssl.create_default_context(cafile=cfg.probe_cafile) if cfg.probe_cafile else ssl.create_default_context()
@@ -93,13 +124,10 @@ async def worker_health(cfg):
     while True:
         try:
             status, body = await http_get(cfg, "/diag?__k=" + quote(cfg.token, safe=""))
-            match = re.search(r"\{.*\}", body, re.S); info = {}
-            if match:
-                try: info = json.loads(match.group(0))
-                except Exception: pass
-            if " 200" in status: state = "OK, дата-центр %s, исходящий IP %s" % (info.get("colo", "?"), info.get("egress_ip", "?"))
-            elif " 403" in status: state = "ОШИБКА 403: неверный TOKEN"
-            elif " 500" in status: state = "ОШИБКА 500: в Worker'е не задан секрет TOKEN"
+            info, code = parse_diag(body), status_code(status)
+            if code == 200: state = "OK, дата-центр %s, исходящий IP %s" % (info.get("colo", "?"), info.get("egress_ip", "?"))
+            elif code == 403: state = "ОШИБКА 403: неверный TOKEN"
+            elif code == 500: state = "ОШИБКА 500: в Worker'е не задан секрет TOKEN или он короче 32 символов"
             else: state = "ОШИБКА: " + status
         except asyncio.CancelledError: raise
         except Exception as error: state = "НЕДОСТУПЕН (%s): добавь workers.dev в список zapret" % type(error).__name__
