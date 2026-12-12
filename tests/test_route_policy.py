@@ -2,6 +2,7 @@ import asyncio
 import sys
 import unittest
 import ytws_client as client
+from ytws_client import runtime as rt
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -196,6 +197,151 @@ class WorkerRouteTests(unittest.IsolatedAsyncioTestCase):
                 await client.handle_socks(cfg, reader, writer)
         open_worker.assert_awaited_once()
         self.assertTrue(bytes(writer.data).endswith(client.socks_err(4)))
+
+
+class WorkerRetryTests(unittest.IsolatedAsyncioTestCase):
+    host = "retry.googlevideo.com"
+    retry_bytes = 5 * 1024 * 1024
+
+    class Writer:
+        def __init__(self):
+            self.data = bytearray()
+            self.transport = self
+
+        def write(self, data):
+            self.data.extend(data)
+
+        async def drain(self):
+            return None
+
+        def close(self):
+            return None
+
+        def abort(self):
+            return None
+
+    class Ws:
+        async def send(self, data):
+            return None
+
+        async def recv(self):
+            return None
+
+        async def close(self):
+            return None
+
+    class RemoteWriter:
+        def get_extra_info(self, name):
+            return ("127.0.0.1", 443) if name == "peername" else None
+
+        def write(self, data):
+            return None
+
+        async def drain(self):
+            return None
+
+        def close(self):
+            return None
+
+    async def asyncSetUp(self):
+        self.saved_nodes = dict(rt.NODES)
+        self.saved_stats = dict(client.STATS)
+        self.addCleanup(lambda: (rt.NODES.clear(), rt.NODES.update(self.saved_nodes)))
+        self.addCleanup(lambda: (client.STATS.clear(), client.STATS.update(self.saved_stats)))
+        self.cfg = type("Cfg", (), {
+            "direct_timeout": 0.01,
+            "auto_direct_retry": True,
+            "log_conns": False,
+            "worker_state": "test",
+            "dec": client.Decisions(600, None),
+        })()
+        self.nd = rt.node(self.host)
+        self.nd["worker_bytes"] = self.retry_bytes
+        self.nd["worker_retry_at"] = self.retry_bytes
+        self.cfg.dec.set(self.host, "worker")
+
+    async def handle(self):
+        return await client.handle_gv(
+            self.cfg, asyncio.StreamReader(), self.Writer(), self.host)
+
+    async def test_auto_worker_decision_retries_direct_after_traffic_threshold(self):
+        remote_writer = self.RemoteWriter()
+        with patch("ytws_client.proxy.direct_connect", new=AsyncMock(
+                return_value=(asyncio.StreamReader(), remote_writer))) as direct, \
+             patch("ytws_client.proxy.race_direct", new=AsyncMock(
+                 return_value=("ok", b"", {"got": True, "t0": 0}))), \
+             patch("ytws_client.proxy.try_open_ws", new=AsyncMock()) as open_worker, \
+             patch("ytws_client.proxy.via_worker", new=AsyncMock()):
+            await self.handle()
+
+        direct.assert_awaited_once_with(self.host, 443)
+        open_worker.assert_not_awaited()
+        self.assertEqual(self.cfg.dec.get(self.host), "direct")
+
+    async def test_auto_worker_decision_waits_for_threshold(self):
+        self.nd["worker_bytes"] -= 1
+        ws = self.Ws()
+        with patch("ytws_client.proxy.direct_connect", new=AsyncMock(
+                side_effect=AssertionError("direct retried too early"))) as direct, \
+             patch("ytws_client.proxy.try_open_ws", new=AsyncMock(return_value=ws)), \
+             patch("ytws_client.proxy.via_worker", new=AsyncMock()) as via_worker:
+            await self.handle()
+
+        direct.assert_not_awaited()
+        via_worker.assert_awaited_once()
+
+    async def test_disabled_retry_keeps_automatic_route_on_worker(self):
+        self.cfg.auto_direct_retry = False
+        ws = self.Ws()
+        with patch("ytws_client.proxy.direct_connect", new=AsyncMock(
+                side_effect=AssertionError("disabled direct retry attempted"))) as direct, \
+             patch("ytws_client.proxy.try_open_ws", new=AsyncMock(return_value=ws)), \
+             patch("ytws_client.proxy.via_worker", new=AsyncMock()) as via_worker:
+            await self.handle()
+
+        direct.assert_not_awaited()
+        via_worker.assert_awaited_once()
+
+    async def test_failed_retry_waits_for_another_threshold_of_worker_traffic(self):
+        ws = self.Ws()
+        with patch("ytws_client.proxy.direct_connect", new=AsyncMock(
+                side_effect=OSError("direct unavailable"))), \
+             patch("ytws_client.proxy.try_open_ws", new=AsyncMock(return_value=ws)), \
+             patch("ytws_client.proxy.via_worker", new=AsyncMock()), \
+             patch("ytws_client.proxy.emit"):
+            await self.handle()
+
+        self.assertEqual(self.cfg.dec.get(self.host), "worker")
+        self.assertEqual(self.nd["worker_retry_at"],
+                         self.nd["worker_bytes"] + self.retry_bytes)
+
+    async def test_replayed_direct_bytes_count_as_worker_traffic(self):
+        before = self.nd["worker_bytes"]
+        worker_up_before = client.STATS["worker_up"]
+        ws = self.Ws()
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+        await client.via_worker(
+            self.cfg, reader, self.Writer(), ws,
+            self.host, self.nd, first=b"replayed")
+
+        self.assertEqual(self.nd["worker_bytes"] - before, len(b"replayed"))
+        self.assertEqual(client.STATS["worker_up"] - worker_up_before, len(b"replayed"))
+
+    async def test_manual_and_forced_worker_routes_are_not_retried(self):
+        for route in ("manual", "forced"):
+            with self.subTest(route=route):
+                self.cfg.dec = client.Decisions(600, None)
+                self.cfg.dec.set(self.host, "worker", manual=(route == "manual"))
+                if route == "forced":
+                    self.cfg.dec.forced.add(self.host)
+                ws = self.Ws()
+                with patch("ytws_client.proxy.direct_connect", new=AsyncMock(
+                        side_effect=AssertionError("forced Worker route retried"))) as direct, \
+                     patch("ytws_client.proxy.try_open_ws", new=AsyncMock(return_value=ws)), \
+                     patch("ytws_client.proxy.via_worker", new=AsyncMock()):
+                    await self.handle()
+                direct.assert_not_awaited()
 
 if __name__ == "__main__":
     unittest.main()

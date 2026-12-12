@@ -78,6 +78,27 @@ class FirstRunHintTests(IsolatedConfigCase):
         self.assertTrue(set(first).isdisjoint(second))
 
 
+class AutoDirectRetryConfigTests(IsolatedConfigCase):
+    base_args = [
+        "--worker", "https://example.workers.dev", "--token", "TEST_TOKEN",
+        "--no-log",
+    ]
+
+    def build(self, argv=(), config_text=None):
+        return client.build_cfg(self.parse(self.base_args + list(argv), config_text))
+
+    def test_auto_direct_retry_is_enabled_by_default(self):
+        self.assertTrue(self.build().auto_direct_retry)
+
+    def test_cli_can_disable_auto_direct_retry(self):
+        self.assertFalse(self.build(["--no-auto-direct-retry"]).auto_direct_retry)
+
+    def test_toml_can_disable_retry_and_cli_can_override_it(self):
+        config_text = 'auto_direct_retry = false\n'
+        self.assertFalse(self.build(config_text=config_text).auto_direct_retry)
+        self.assertTrue(self.build(["--auto-direct-retry"], config_text).auto_direct_retry)
+
+
 class TokenGenerationTests(IsolatedConfigCase):
     def test_tokens_are_valid_for_worker_cli_and_url(self):
         for token in client.generate_tokens(count=50):

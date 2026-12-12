@@ -150,6 +150,7 @@ class TrafficCounterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["worker_down"] - before["worker_down"], 4)
         self.assertEqual(after["direct_up"] - before["direct_up"], 0)
         self.assertEqual(after["direct_down"] - before["direct_down"], 0)
+        self.assertEqual(nd["worker_bytes"], 6)
 
     async def test_bridge_pumps_count_bridge_traffic_only(self):
         before = self.snapshot()

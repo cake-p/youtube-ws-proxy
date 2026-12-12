@@ -4,5 +4,6 @@ listen = "127.0.0.1:1080"
 pac_port = 8089
 http_connect_port = 0
 direct_timeout = 3.0
+auto_direct_retry = true
 ttl = 600
 events_filter = "all"

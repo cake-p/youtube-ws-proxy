@@ -71,6 +71,7 @@ def vlog(*parts):
 
 def new_node_stats():
     return {"path": "?", "active": 0, "conns": 0, "up": 0, "down": 0, "fails": 0,
+            "worker_bytes": 0, "worker_retry_at": None,
             "last_down": 0.0, "last": 0.0, "ttfb": None,
             "speed": 0.0, "prev_down": 0, "cx": [], "maxd": {}, "cut": None,
             "ping_ms": None, "ping_state": "--", "ping_task": None, "ping_next": 0.0}

@@ -59,7 +59,8 @@ module state (`ELOG`, `DASH`, `VERBOSE`, `EVENTS_SCOPE`, `SELECTED_HOST`, `DASH_
 
 - Precedence: CLI arguments > `youtube-ws-proxy.toml` next to the launcher (`--config`; keys `-` -> `_` through
   `set_defaults`) > argparse defaults. Defaults: SOCKS5 `127.0.0.1:1080`, `--pac-port 8089` (`0` = off),
-  `--http-connect-port 0` (off), `--direct-timeout 3.0`, `--ttl 600`.
+  `--http-connect-port 0` (off), `--direct-timeout 3.0`, automatic direct retry enabled,
+  `--ttl 600`.
 - Local files, all git-ignored: `youtube-ws-proxy.toml`, `gv-bad.txt` (force-file), `youtube-ws-proxy.log`.
 - Runtime state: `STATS` (global counters), `NODES` (per-host dict from `new_node_stats`, bounded by `NODES_MAX`),
   `Decisions` (in `cfg.dec`), `EventLog` (rotating file), `EVENTS` (dashboard ring buffer).
@@ -71,11 +72,15 @@ module state (`ELOG`, `DASH`, `VERBOSE`, `EVENTS_SCOPE`, `SELECTED_HOST`, `DASH_
    `worker`. Failures reply with a SOCKS error code (`socks_err`).
 2. **Worker-only.** `try_open_ws` opens the `/ws` WebSocket (`open_ws`), `reply_ok` answers `SOCKS_OK`,
    `via_worker` runs `run_pair` between the browser socket and the WebSocket (`pump_tcp_to_ws`, `pump_ws_to_tcp`).
-3. **googlevideo.** `handle_gv` asks `Decisions.get(host)`: `worker` goes to `via_worker`; manual `direct` or an
-   automatic attempt goes to `race_direct`, which buffers up to `REPLAY_MAX` bytes and watches for the first reply.
-   No reply within `--direct-timeout` or a reset switches to `via_worker` and replays the buffer; a successful
-   reply is recorded as `direct` in `Decisions`. More than `REPLAY_MAX` before a reply is a `stall` (drop the
-   connection and mark the node `worker`).
+3. **googlevideo.** `handle_gv` asks `Decisions.get(host)`: `worker` goes to `via_worker`; if
+   `--auto-direct-retry` is enabled, after an automatic Worker route transfers 5 MiB for a node, the next new
+   connection retries direct. Disable with `--no-auto-direct-retry` or `auto_direct_retry = false` in TOML.
+   Manual `W` and force-file
+   routes do not retry. Manual `direct` or an automatic attempt goes to `race_direct`, which buffers up to
+   `REPLAY_MAX` bytes and watches for the first reply. No reply within `--direct-timeout` or a reset switches to
+   `via_worker` and replays the buffer; a successful reply is recorded as `direct` in `Decisions`. More than
+   `REPLAY_MAX` before a reply is a `stall` (drop the connection and mark the node `worker`). A failed direct
+   retry waits for another 5 MiB through the Worker before the next attempt; active tunnels are never rerouted.
 4. **HTTP CONNECT bridge.** `HttpConnectBridge` parses the request (`parse_http_connect_request`), connects to the
    local SOCKS5 with `socks5_connect`, answers `200` and relays (`relay_http_connect`, `run_pair`). Routing stays in
    `handle_socks`.
@@ -118,18 +123,18 @@ tracking (`node`, `startRq`, `rqHead`, `rqData`, `rqEnd`), error handling (`work
 panel UI (`rows`, `lines`, `render`, `buildUI`), console API `window.gvCf`. Storage keys: `gvcf.v1` (decisions),
 `gvcf.mode`.
 
-## Tests `tests/` (173 tests, `unittest`)
+## Tests `tests/` (182 tests, `unittest`)
 
 | File | Covers |
 |---|---|
-| `test_route_policy.py` | `routing.py` policy and the Worker/direct/automatic route choices of `handle_gv` (`Decisions`, manual modes) |
+| `test_route_policy.py` | `routing.py` policy; `handle_gv` Worker/direct choices, automatic retry threshold and manual/force-file exclusions |
 | `test_replay_overflow.py` | `handle_gv` overflow: healthy reply, real stall, manual direct |
 | `test_half_close.py` | `run_pair` half-close and drain behavior |
 | `test_client_robustness.py` | handshake timeout, drain after EOF, listener config errors, `NODES` pruning, `/diag` parsing |
 | `test_log_privacy.py` | `host_loggable`, `emit`, `SOCKS_ROUTE` logging, no local DNS for other hosts |
 | `test_http_connect_bridge.py` | config loading, CONNECT parsing, bridge lifecycle, loopback validation, hostname rules |
 | `test_worker_url.py` | `validate_worker_url` |
-| `test_first_run_and_console.py` | first-run hint, token generation (length vs the Worker minimum), key layouts, console fit, legacy removal |
+| `test_first_run_and_console.py` | first-run hint, token generation (length vs the Worker minimum), retry CLI/TOML config, key layouts, console fit, legacy removal |
 | `test_console_stats.py` | events filter and its config, traffic counters, bridge status line |
 
 The Worker and the userscript have no automated tests in the repository.

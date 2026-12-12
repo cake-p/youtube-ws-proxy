@@ -51,6 +51,8 @@ def parse_args(argv):
     parser.add_argument("--pac-port", type=int, default=8089, help="порт PAC-сервера, 0 — выключить; в PAC только googlevideo через SOCKS5")
     parser.add_argument("--http-connect-port", type=int, default=0, help="порт локального HTTP CONNECT-моста (loopback), 0 — выключить (0)")
     parser.add_argument("--direct-timeout", type=float, default=3.0, help="сколько секунд ждать ответ узла напрямую, прежде чем уйти на Worker (3)")
+    parser.add_argument("--auto-direct-retry", action=argparse.BooleanOptionalAction, default=True,
+                        help="повторно проверять direct для автоматических Worker-узлов (отключить: --no-auto-direct-retry)")
     parser.add_argument("--ttl", type=int, default=600, help="сколько секунд помнить решение по узлу (600)")
     parser.add_argument("--force-file", default=os.path.join(here, "gv-bad.txt"), help="файл с узлами, которые всегда идут через Worker (gv-bad.txt)")
     parser.add_argument("--connect-ip", help="подключаться к этому IP Cloudflare, сохраняя SNI/Host Worker'а")
@@ -99,6 +101,7 @@ def build_cfg(args):
     cfg = Cfg(); cfg.w_ssl = ssl.create_default_context(); cfg.w_host = worker_host; cfg.w_port = worker_port
     cfg.token, cfg.connect_ip = args.token, args.connect_ip
     cfg.probe_cafile, cfg.direct_timeout = args.probe_cafile, args.direct_timeout
+    cfg.auto_direct_retry = args.auto_direct_retry
     cfg.dec = Decisions(args.ttl, args.force_file)
     value = args.listen
     if value.startswith("[") and "]:" in value: listen_host, _, listen_port = value[1:].partition("]:")
